@@ -1,0 +1,26 @@
+package dev.basavarajpatil660.updateready;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public final class ClassifierTest {
+    public static void main(String[] args) {
+        Map<String, String> jars = new LinkedHashMap<>();
+        jars.put("zebra.jar", "h1");
+        jars.put("alpha.jar", "h2");
+        jars.put("mid.jar", "h3");
+        jars.put("copy.jar", "h1");
+        jars.put("local.jar", "h4");
+
+        Set<String> known = Set.of("h1", "h2", "h3");
+        Set<String> ready = Set.of("h1");
+
+        Classifier.Result result = Classifier.classify(jars, known, ready);
+
+        assert result.ready().equals(List.of("copy.jar", "zebra.jar")) : result.ready();
+        assert result.noBuild().equals(List.of("alpha.jar", "mid.jar")) : result.noBuild();
+        assert result.unidentified().equals(List.of("local.jar")) : result.unidentified();
+    }
+}
