@@ -33,4 +33,9 @@ final class Classifier {
         Collections.sort(unidentified, String.CASE_INSENSITIVE_ORDER);
         return new Result(ready, noBuild, unidentified);
     }
+
+    static String verdict(Result result) {
+        int total = result.ready().size() + result.noBuild().size() + result.unidentified().size();
+        return result.ready().size() + " of " + total + " ready";
+    }
 }

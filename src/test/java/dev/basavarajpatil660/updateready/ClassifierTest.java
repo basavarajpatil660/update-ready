@@ -22,5 +22,6 @@ public final class ClassifierTest {
         assert result.ready().equals(List.of("copy.jar", "zebra.jar")) : result.ready();
         assert result.noBuild().equals(List.of("alpha.jar", "mid.jar")) : result.noBuild();
         assert result.unidentified().equals(List.of("local.jar")) : result.unidentified();
+        assert Classifier.verdict(result).equals("2 of 5 ready") : Classifier.verdict(result);
     }
 }

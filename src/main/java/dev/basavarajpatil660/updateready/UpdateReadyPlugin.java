@@ -4,6 +4,9 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -65,11 +68,11 @@ public final class UpdateReadyPlugin extends JavaPlugin {
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
-                List<String> lines = runCheck(pluginsDir, targetVersion, userAgent);
-                sendLines(sender, lines);
+                List<Component> lines = runCheck(pluginsDir, targetVersion, userAgent);
+                sendMessages(sender, lines);
             } catch (Exception e) {
                 getLogger().warning("Update Ready check failed: " + e.getMessage());
-                sendLines(sender, List.of("Update Ready failed: " + e.getMessage()));
+                sendMessages(sender, List.of(Component.text("Update Ready failed: " + e.getMessage(), NamedTextColor.RED)));
             } finally {
                 running.set(false);
             }
@@ -77,11 +80,11 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return true;
     }
 
-    private List<String> runCheck(Path pluginsDir, String targetVersion, String userAgent)
+    private List<Component> runCheck(Path pluginsDir, String targetVersion, String userAgent)
             throws IOException, InterruptedException {
         Map<String, String> jarToHash = hashPluginJars(pluginsDir);
         if (jarToHash.isEmpty()) {
-            return List.of("No .jar files found in plugins/.");
+            return List.of(Component.text("No .jar files found in plugins/.", NamedTextColor.YELLOW));
         }
 
         Set<String> hashes = Set.copyOf(jarToHash.values());
@@ -162,29 +165,38 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return array;
     }
 
-    private static List<String> formatReport(String targetVersion, Classifier.Result result) {
-        List<String> lines = new ArrayList<>();
-        lines.add("Update Ready report for " + targetVersion + ":");
-        appendSection(lines, "Ready", result.ready());
-        appendSection(lines, "No build listed", result.noBuild());
-        appendSection(lines, "Unidentified", result.unidentified());
+    private static List<Component> formatReport(String targetVersion, Classifier.Result result) {
+        List<Component> lines = new ArrayList<>();
+        lines.add(Component.text("Update Ready report for " + targetVersion, NamedTextColor.AQUA, TextDecoration.BOLD));
+        lines.add(Component.text(Classifier.verdict(result), NamedTextColor.WHITE, TextDecoration.BOLD)
+                .append(Component.text(" (", NamedTextColor.GRAY))
+                .append(Component.text(result.ready().size() + " ready", NamedTextColor.GREEN))
+                .append(Component.text(", ", NamedTextColor.GRAY))
+                .append(Component.text(result.noBuild().size() + " no build", NamedTextColor.RED))
+                .append(Component.text(", ", NamedTextColor.GRAY))
+                .append(Component.text(result.unidentified().size() + " unidentified", NamedTextColor.YELLOW))
+                .append(Component.text(")", NamedTextColor.GRAY)));
+        appendSection(lines, "Ready", result.ready(), NamedTextColor.GREEN);
+        appendSection(lines, "No build listed", result.noBuild(), NamedTextColor.RED);
+        appendSection(lines, "Unidentified", result.unidentified(), NamedTextColor.YELLOW);
         if (result.ready().isEmpty()) {
-            lines.add("Check that the version number is correct.");
+            lines.add(Component.text("Check that the version number is correct.", NamedTextColor.GRAY));
         }
-        lines.add("Ready means a build is listed, not that it is bug free.");
+        lines.add(Component.text("Ready means a build is listed, not that it is bug free.", NamedTextColor.GRAY));
         return lines;
     }
 
-    private static void appendSection(List<String> lines, String title, List<String> jars) {
-        lines.add(title + " (" + jars.size() + "): " + (jars.isEmpty() ? "none" : String.join(", ", jars)));
+    private static void appendSection(List<Component> lines, String title, List<String> jars, NamedTextColor color) {
+        lines.add(Component.text(title + " (" + jars.size() + "): ", color, TextDecoration.BOLD)
+                .append(Component.text(jars.isEmpty() ? "none" : String.join(", ", jars), color)));
     }
 
-    private void sendLines(CommandSender sender, List<String> lines) {
+    private void sendMessages(CommandSender sender, List<Component> lines) {
         if (!isEnabled()) {
             return;
         }
         Bukkit.getScheduler().runTask(this, () -> {
-            for (String line : lines) {
+            for (Component line : lines) {
                 sender.sendMessage(line);
             }
         });
