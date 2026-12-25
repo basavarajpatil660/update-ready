@@ -17,19 +17,29 @@ public final class ClassifierTest {
         Set<String> known = Set.of("h1", "h2", "h3");
         Set<String> ready = Set.of("h1");
 
+        Map<String, String> mixedCase = new LinkedHashMap<>();
+        mixedCase.put("beta.jar", "m1");
+        mixedCase.put("Alpha.jar", "m1");
+        mixedCase.put("copy.jar", "m1");
+        assert Classifier.classify(mixedCase, Set.of("m1"), Set.of("m1")).ready()
+                .equals(List.of("Alpha.jar", "beta.jar", "copy.jar"));
+
         Classifier.Result result = Classifier.classify(jars, known, ready);
 
         assert result.ready().equals(List.of("copy.jar", "zebra.jar")) : result.ready();
         assert result.noBuild().equals(List.of("alpha.jar", "mid.jar")) : result.noBuild();
         assert result.unidentified().equals(List.of("local.jar")) : result.unidentified();
         assert Classifier.verdict(result).equals("2 of 5 ready") : Classifier.verdict(result);
+        assert Classifier.verdict(new Classifier.Result(List.of(), List.of(), List.of())).equals("0 of 0 ready");
         assert Classifier.newestGameVersion(List.of("1.21.4", "26.3", "1.21.11", "26.2", "24w14a")).equals("26.3");
         assert Classifier.newestGameVersion(List.of("1.21.4", "1.21.11", "1.21.1")).equals("1.21.11");
         assert Classifier.newestGameVersion(List.of("24w14a", "1.21-pre1")) == null;
 
         assert Classifier.parseArgs(new String[]{"26.3"}).equals(new Classifier.CommandArgs("26.3", false, false));
         assert Classifier.parseArgs(new String[]{"26.4", "missing"}).equals(new Classifier.CommandArgs("26.4", true, false));
+        assert Classifier.parseArgs(new String[]{"26.4", "MISSING"}).equals(new Classifier.CommandArgs("26.4", true, false));
         assert Classifier.parseArgs(new String[]{"26.3", "export"}).equals(new Classifier.CommandArgs("26.3", false, true));
+        assert Classifier.parseArgs(new String[]{"26.3", "EXPORT"}).equals(new Classifier.CommandArgs("26.3", false, true));
         assert Classifier.parseArgs(new String[]{"abc"}) == null;
         assert Classifier.parseArgs(new String[]{"26.3", "unknown"}) == null;
         assert Classifier.parseArgs(new String[]{"26.3", "../evil"}) == null;
