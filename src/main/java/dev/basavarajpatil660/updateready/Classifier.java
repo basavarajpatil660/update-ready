@@ -1,6 +1,8 @@
 package dev.basavarajpatil660.updateready;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +15,7 @@ final class Classifier {
 
     record Result(List<String> ready, List<String> noBuild, List<String> unidentified) {}
     record CommandArgs(String version, boolean missingOnly, boolean export) {}
+    record CheckArgs(String pluginQuery, String targetVersion) {}
 
     private Classifier() {}
 
@@ -40,6 +43,37 @@ final class Classifier {
             }
         }
         return new CommandArgs(version, missingOnly, export);
+    }
+
+    static CheckArgs parseCheckArgs(String[] argsAfterSubcommand) {
+        if (argsAfterSubcommand == null || argsAfterSubcommand.length == 0) {
+            return null;
+        }
+        String targetVersion = null;
+        int end = argsAfterSubcommand.length;
+        if (end >= 2 && isVersion(argsAfterSubcommand[end - 1])) {
+            targetVersion = argsAfterSubcommand[end - 1];
+            end--;
+        }
+        String query = String.join(" ", Arrays.copyOfRange(argsAfterSubcommand, 0, end)).trim();
+        if (query.isEmpty()) {
+            return null;
+        }
+        return new CheckArgs(query, targetVersion);
+    }
+
+    static boolean isNewerVersion(String installedId, String installedDate, String latestId, String latestDate) {
+        if (latestId == null || latestId.isEmpty() || latestId.equals(installedId)) {
+            return false;
+        }
+        if (installedDate != null && latestDate != null) {
+            try {
+                return Instant.parse(latestDate).isAfter(Instant.parse(installedDate));
+            } catch (Exception ignored) {
+                // Fall through to ID comparison if Modrinth changes timestamp format.
+            }
+        }
+        return true;
     }
 
     static Result classify(Map<String, String> jarToHash, Set<String> knownHashes, Set<String> readyHashes) {

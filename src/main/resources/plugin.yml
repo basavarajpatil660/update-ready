@@ -5,8 +5,8 @@ api-version: '1.21'
 description: Checks which installed plugins have a Modrinth build for a target Paper version.
 commands:
   updateready:
-    description: Check plugins against Modrinth for a target Minecraft version.
-    usage: /updateready <version> [missing|export]
+    description: Check plugins against Modrinth for Minecraft version upgrades.
+    usage: /updateready <version|help|check|updates|missing|info|changelog|find|ignore|unignore|export>
     permission: updateready.use
 permissions:
   updateready.use:

@@ -57,5 +57,17 @@ public final class ClassifierTest {
         assert Classifier.versionUrl("chunky", null)
                 .equals("https://modrinth.com/project/chunky");
         assert Classifier.versionUrl(null, "OHR5NWjD") == null;
+
+        assert Classifier.parseCheckArgs(new String[]{"Chunky"}).equals(new Classifier.CheckArgs("Chunky", null));
+        assert Classifier.parseCheckArgs(new String[]{"My", "Plugin"}).equals(new Classifier.CheckArgs("My Plugin", null));
+        assert Classifier.parseCheckArgs(new String[]{"My", "Plugin", "26.4"})
+                .equals(new Classifier.CheckArgs("My Plugin", "26.4"));
+        assert Classifier.parseCheckArgs(new String[]{"26.4"}).equals(new Classifier.CheckArgs("26.4", null));
+        assert Classifier.parseCheckArgs(new String[]{}) == null;
+
+        assert !Classifier.isNewerVersion("id1", "2026-12-18T00:00:00Z", "id1", "2026-12-18T00:00:00Z");
+        assert Classifier.isNewerVersion("id1", "2026-12-18T00:00:00Z", "id2", "2026-12-19T00:00:00Z");
+        assert !Classifier.isNewerVersion("id1", "2026-12-19T00:00:00Z", "id2", "2026-12-18T00:00:00Z");
+        assert Classifier.isNewerVersion("id1", null, "id2", null);
     }
 }

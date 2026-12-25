@@ -15,10 +15,12 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -32,17 +34,23 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
 public final class UpdateReadyPlugin extends JavaPlugin {
@@ -51,6 +59,10 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_PROJECTS = "https://api.modrinth.com/v2/projects?ids=";
     private static final String MODRINTH_PROJECT_VERSIONS = "https://api.modrinth.com/v2/project/";
     private static final String MODRINTH_GAME_VERSIONS = "https://api.modrinth.com/v2/tag/game_version";
+    private static final String GITHUB_URL = "https://github.com/basavarajpatil660";
+    // No Modrinth slug exists in this repo (API returned 404); fallback URL as requested.
+    private static final String MODRINTH_SELF_URL = "https://modrinth.com/plugin/update-ready";
+    private static final List<String> SUBCOMMANDS = List.of("help", "check", "updates", "missing", "export");
     private static final TextColor COLOR_READY = TextColor.color(0x6FCF7C);
     private static final TextColor COLOR_WAITING = TextColor.color(0xE3B35A);
     private static final TextColor COLOR_UNKNOWN = TextColor.color(0xAAAAAA);
@@ -83,26 +95,71 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         }
         if (args.length == 1) {
             refreshGameVersionsIfStale();
-            String prefix = args[0].toLowerCase();
+            String prefix = args[0].toLowerCase(Locale.ROOT);
             List<String> matches = new ArrayList<>();
+            for (String sub : SUBCOMMANDS) {
+                if (sub.startsWith(prefix)) {
+                    matches.add(sub);
+                }
+            }
             for (String version : cachedGameVersions) {
-                if (version.toLowerCase().startsWith(prefix)) {
+                if (version.toLowerCase(Locale.ROOT).startsWith(prefix)) {
                     matches.add(version);
                 }
             }
             return matches;
         }
+        String sub = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2) {
-            String prefix = args[1].toLowerCase();
-            List<String> matches = new ArrayList<>();
-            for (String sub : List.of("missing", "export")) {
-                if (sub.startsWith(prefix)) {
-                    matches.add(sub);
-                }
+            if ("missing".equals(sub) || "export".equals(sub)) {
+                return completeVersions(args[1]);
             }
-            return matches;
+            if ("check".equals(sub)) {
+                return completePluginNames(args[1]);
+            }
+            if (Classifier.isVersion(args[0])) {
+                String prefix = args[1].toLowerCase(Locale.ROOT);
+                List<String> matches = new ArrayList<>();
+                for (String opt : List.of("missing", "export")) {
+                    if (opt.startsWith(prefix)) {
+                        matches.add(opt);
+                    }
+                }
+                return matches;
+            }
+            return List.of();
+        }
+        if ("check".equals(sub)) {
+            return completeVersions(args[args.length - 1]);
         }
         return List.of();
+    }
+
+    private List<String> completeVersions(String rawPrefix) {
+        refreshGameVersionsIfStale();
+        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        List<String> matches = new ArrayList<>();
+        for (String version : cachedGameVersions) {
+            if (version.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                matches.add(version);
+            }
+        }
+        return matches;
+    }
+
+    private List<String> completePluginNames(String rawPrefix) {
+        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        List<String> matches = new ArrayList<>();
+        try {
+            for (InstalledPlugin plugin : listInstalledPlugins(pluginsDir())) {
+                if (plugin.pluginName().toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                    matches.add(plugin.pluginName());
+                }
+            }
+        } catch (IOException ignored) {
+            return List.of();
+        }
+        return matches;
     }
 
     private void refreshGameVersionsIfStale() {
@@ -156,31 +213,96 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return releases;
     }
 
+    private Path pluginsDir() {
+        return getDataFolder().toPath().toAbsolutePath().getParent();
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!sender.isOp()) {
-            sender.sendMessage("Only ops can run /updateready.");
+            sender.sendMessage(Component.text("Only ops can run /updateready.", COLOR_ERROR));
             return true;
         }
-        Classifier.CommandArgs parsed = Classifier.parseArgs(args);
-        if (parsed == null) {
-            sender.sendMessage("Usage: /updateready <version> [missing|export] (for example: 1.21.4 or 26.4)");
+        if (args.length == 0 || "help".equalsIgnoreCase(args[0])) {
+            sendHelp(sender);
             return true;
         }
+
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        String[] rest = Arrays.copyOfRange(args, 1, args.length);
+        switch (sub) {
+            case "missing" -> {
+                if (rest.length != 1 || !Classifier.isVersion(rest[0])) {
+                    sender.sendMessage(Component.text("Usage: /updateready missing <version>", COLOR_WAITING));
+                    return true;
+                }
+                startReportTask(sender, new Classifier.CommandArgs(rest[0], true, false));
+                return true;
+            }
+            case "export" -> {
+                if (rest.length != 1 || !Classifier.isVersion(rest[0])) {
+                    sender.sendMessage(Component.text("Usage: /updateready export <version>", COLOR_WAITING));
+                    return true;
+                }
+                startReportTask(sender, new Classifier.CommandArgs(rest[0], false, true));
+                return true;
+            }
+            case "updates" -> {
+                if (rest.length != 0) {
+                    sender.sendMessage(Component.text("Usage: /updateready updates", COLOR_WAITING));
+                    return true;
+                }
+                String currentMc = Bukkit.getMinecraftVersion();
+                runAsyncTask(sender, "Checking for updates on MC " + currentMc + "...",
+                        (pluginsDir, ua) -> runUpdates(pluginsDir, currentMc, ua));
+                return true;
+            }
+            case "check" -> {
+                Classifier.CheckArgs checkArgs = Classifier.parseCheckArgs(rest);
+                if (checkArgs == null) {
+                    sender.sendMessage(Component.text("Usage: /updateready check <plugin> [version]", COLOR_WAITING));
+                    return true;
+                }
+                String currentMc = Bukkit.getMinecraftVersion();
+                String status = "Checking " + checkArgs.pluginQuery()
+                        + (checkArgs.targetVersion() != null ? " for " + checkArgs.targetVersion() : "") + "...";
+                runAsyncTask(sender, status,
+                        (pluginsDir, ua) -> runSingleCheck(pluginsDir, checkArgs, currentMc, ua));
+                return true;
+            }
+            default -> {
+                Classifier.CommandArgs parsed = Classifier.parseArgs(args);
+                if (parsed == null) {
+                    sender.sendMessage(Component.text("Unknown command or invalid version. Try /updateready help", COLOR_WAITING));
+                    return true;
+                }
+                startReportTask(sender, parsed);
+                return true;
+            }
+        }
+    }
+
+    private void startReportTask(CommandSender sender, Classifier.CommandArgs parsed) {
+        runAsyncTask(sender, "Checking plugins for " + parsed.version() + "...",
+                (pluginsDir, ua) -> runCheck(pluginsDir, parsed, ua));
+    }
+
+    @FunctionalInterface
+    private interface AsyncJob {
+        List<Component> run(Path pluginsDir, String userAgent) throws IOException, InterruptedException;
+    }
+
+    private void runAsyncTask(CommandSender sender, String startMessage, AsyncJob job) {
         if (!running.compareAndSet(false, true)) {
-            sender.sendMessage("Check already running");
-            return true;
+            sender.sendMessage(Component.text("Check already running", COLOR_WAITING));
+            return;
         }
-
-        String targetVersion = parsed.version();
-        String userAgent = userAgent();
-        Path pluginsDir = getDataFolder().toPath().toAbsolutePath().getParent();
-        sender.sendMessage(Component.text("Checking plugins for " + targetVersion + "...", NamedTextColor.GRAY));
-
+        String ua = userAgent();
+        Path dir = pluginsDir();
+        sender.sendMessage(Component.text(startMessage, NamedTextColor.GRAY));
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
-                List<Component> lines = runCheck(pluginsDir, parsed, userAgent);
-                sendMessages(sender, lines);
+                sendMessages(sender, job.run(dir, ua));
             } catch (Exception e) {
                 getLogger().warning("Update Ready check failed: " + e.getMessage());
                 sendMessages(sender, List.of(Component.text("! Network/check error: " + e.getMessage(), COLOR_ERROR)));
@@ -188,11 +310,364 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 running.set(false);
             }
         });
-        return true;
     }
 
-    private record VersionInfo(String id, String projectId, String versionNumber, String versionType) {}
+    private void sendHelp(CommandSender sender) {
+        List<Component> lines = new ArrayList<>();
+        lines.add(Component.text("Update Ready " + getDescription().getVersion(), COLOR_LINK, TextDecoration.BOLD)
+                .append(Component.text(" · Commands", NamedTextColor.GRAY)));
+        lines.add(helpLine("/updateready <version>", "Full report for a target MC version"));
+        lines.add(helpLine("/updateready check <plugin> [version]", "Check one plugin and optional MC version"));
+        lines.add(helpLine("/updateready updates", "Plugins with updates for the current MC version"));
+        lines.add(helpLine("/updateready missing <version>", "Only plugins blocking an upgrade"));
+        lines.add(helpLine("/updateready export <version>", "Save a report to plugins/UpdateReady/"));
+        lines.add(helpLine("/updateready help", "Show this help message"));
+        lines.add(Component.text("Links: ", NamedTextColor.GRAY)
+                .append(openLink("[Modrinth]", MODRINTH_SELF_URL, "Open on Modrinth: " + MODRINTH_SELF_URL))
+                .append(Component.text("  "))
+                .append(openLink("[GitHub]", GITHUB_URL, "Open GitHub: " + GITHUB_URL)));
+        for (Component line : lines) {
+            sender.sendMessage(line);
+        }
+    }
+
+    private static Component helpLine(String cmd, String desc) {
+        return Component.text("  " + cmd, COLOR_LINK)
+                .append(Component.text(" - " + desc, NamedTextColor.GRAY));
+    }
+
+    private record InstalledPlugin(String jarName, String pluginName, String version, String description,
+                                   List<String> authors, Path path) {}
+    private record VersionInfo(String id, String projectId, String versionNumber, String versionType,
+                               String datePublished) {}
     private record ProjectInfo(String title, String slug) {}
+    private record ProjectVersion(String id, String versionNumber, String versionType, String datePublished,
+                                  List<String> gameVersions, String changelog, String changelogUrl) {}
+
+    private List<Component> runUpdates(Path pluginsDir, String currentMc, String userAgent)
+            throws IOException, InterruptedException {
+        Map<String, String> jarToHash = hashPluginJars(pluginsDir);
+        if (jarToHash.isEmpty()) {
+            return List.of(Component.text("No .jar files found in plugins/.", COLOR_WAITING));
+        }
+
+        JsonObject knownBody = new JsonObject();
+        knownBody.add("hashes", toJsonArray(Set.copyOf(jarToHash.values())));
+        knownBody.addProperty("algorithm", "sha512");
+        Map<String, VersionInfo> knownVersions = postForVersions(MODRINTH_VERSION_FILES, knownBody, userAgent);
+
+        Map<String, VersionInfo> latestVersions = Map.of();
+        Map<String, ProjectInfo> projects = Map.of();
+        if (!knownVersions.isEmpty()) {
+            JsonObject updateBody = new JsonObject();
+            updateBody.add("hashes", toJsonArray(knownVersions.keySet()));
+            updateBody.addProperty("algorithm", "sha512");
+            updateBody.add("loaders", toJsonArray(LOADERS));
+            updateBody.add("game_versions", toJsonArray(List.of(currentMc)));
+            latestVersions = postForVersions(MODRINTH_VERSION_FILES_UPDATE, updateBody, userAgent);
+
+            Set<String> projectIds = new LinkedHashSet<>();
+            for (VersionInfo info : knownVersions.values()) {
+                if (info.projectId() != null && !info.projectId().isEmpty()) {
+                    projectIds.add(info.projectId());
+                }
+            }
+            if (!projectIds.isEmpty()) {
+                projects = fetchProjects(projectIds, userAgent);
+            }
+        }
+
+        List<String> updates = new ArrayList<>();
+        List<String> upToDate = new ArrayList<>();
+        List<String> unknown = new ArrayList<>();
+        for (Map.Entry<String, String> entry : jarToHash.entrySet()) {
+            String jar = entry.getKey();
+            String hash = entry.getValue();
+            VersionInfo installed = knownVersions.get(hash);
+            if (installed == null) {
+                unknown.add(jar);
+                continue;
+            }
+            VersionInfo latest = latestVersions.get(hash);
+            if (latest != null && Classifier.isNewerVersion(
+                    installed.id(), installed.datePublished(), latest.id(), latest.datePublished())) {
+                updates.add(jar);
+            } else {
+                upToDate.add(jar);
+            }
+        }
+        updates.sort(String.CASE_INSENSITIVE_ORDER);
+        upToDate.sort(String.CASE_INSENSITIVE_ORDER);
+        unknown.sort(String.CASE_INSENSITIVE_ORDER);
+
+        int total = updates.size() + upToDate.size() + unknown.size();
+        List<Component> lines = new ArrayList<>();
+        lines.add(Component.text("Update Ready", COLOR_LINK, TextDecoration.BOLD)
+                .append(Component.text(" · Updates for MC " + currentMc, NamedTextColor.GRAY)));
+        lines.add(progressLine(upToDate.size(), total, "up to date")
+                .append(Component.text(" · ", NamedTextColor.GRAY))
+                .append(Component.text("• " + updates.size() + " updates", COLOR_WAITING))
+                .append(Component.text(" · ", NamedTextColor.GRAY))
+                .append(Component.text("? " + unknown.size() + " unknown", COLOR_UNKNOWN)));
+
+        appendHeader(lines, "• Update available", updates.size(), COLOR_WAITING);
+        for (String jar : updates) {
+            String hash = jarToHash.get(jar);
+            VersionInfo installed = knownVersions.get(hash);
+            VersionInfo latest = latestVersions.get(hash);
+            ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
+            lines.add(formatPluginLine(jar, installed, latest, project, null, "•", COLOR_WAITING));
+        }
+        appendHeader(lines, "✓ Up to date", upToDate.size(), COLOR_READY);
+        for (String jar : upToDate) {
+            String hash = jarToHash.get(jar);
+            VersionInfo installed = knownVersions.get(hash);
+            ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
+            lines.add(formatPluginLine(jar, installed, null, project, null, "✓", COLOR_READY));
+        }
+        if (!unknown.isEmpty()) {
+            appendHeader(lines, "? Unknown", unknown.size(), COLOR_UNKNOWN);
+            for (String jar : unknown) {
+                lines.add(Component.text("  ? " + jar, COLOR_UNKNOWN)
+                        .append(Component.text(" (not on Modrinth)", NamedTextColor.GRAY)));
+            }
+        }
+        return lines;
+    }
+
+    private List<Component> runSingleCheck(Path pluginsDir, Classifier.CheckArgs checkArgs, String currentMc,
+                                           String userAgent) throws IOException, InterruptedException {
+        List<InstalledPlugin> installedPlugins = listInstalledPlugins(pluginsDir);
+        InstalledPlugin plugin = findInstalledPlugin(installedPlugins, checkArgs.pluginQuery());
+        if (plugin == null) {
+            return List.of(Component.text("? Plugin not found: " + checkArgs.pluginQuery(), COLOR_WAITING)
+                    .append(Component.text(" (use tab-complete for installed plugins)", NamedTextColor.GRAY)));
+        }
+
+        String hash = sha512(plugin.path());
+        JsonObject knownBody = new JsonObject();
+        knownBody.add("hashes", toJsonArray(List.of(hash)));
+        knownBody.addProperty("algorithm", "sha512");
+        Map<String, VersionInfo> known = postForVersions(MODRINTH_VERSION_FILES, knownBody, userAgent);
+        VersionInfo installed = known.get(hash);
+
+        List<Component> lines = new ArrayList<>();
+        if (installed == null || installed.projectId() == null) {
+            lines.add(Component.text("Update Ready · " + plugin.pluginName(), COLOR_LINK, TextDecoration.BOLD));
+            lines.add(Component.text("  Installed: " + (plugin.version() != null ? plugin.version() : plugin.jarName()),
+                    NamedTextColor.GRAY));
+            lines.add(Component.text("  ? Unknown (not on Modrinth)", COLOR_UNKNOWN));
+            return lines;
+        }
+
+        Map<String, ProjectInfo> projects = fetchProjects(Set.of(installed.projectId()), userAgent);
+        ProjectInfo project = projects.get(installed.projectId());
+        String displayName = (project != null && project.title() != null) ? project.title() : plugin.pluginName();
+        String slugOrId = (project != null && project.slug() != null) ? project.slug() : installed.projectId();
+
+        List<ProjectVersion> versions = fetchProjectVersions(installed.projectId(), false, userAgent);
+        ProjectVersion newestForCurrent = newestMatchingVersion(versions, currentMc);
+        ProjectVersion newestOverall = versions.isEmpty() ? null : versions.get(0);
+        ProjectVersion newestShown = newestForCurrent != null ? newestForCurrent : newestOverall;
+
+        Set<String> allMcVersions = new LinkedHashSet<>();
+        for (ProjectVersion v : versions) {
+            allMcVersions.addAll(v.gameVersions());
+        }
+        String newestMc = Classifier.newestGameVersion(allMcVersions);
+
+        lines.add(Component.text("Update Ready · " + displayName, COLOR_LINK, TextDecoration.BOLD));
+        lines.add(Component.text("  Installed: ", NamedTextColor.GRAY)
+                .append(Component.text(installed.versionNumber() != null ? installed.versionNumber() : plugin.version(),
+                        NamedTextColor.WHITE)));
+
+        if (newestShown != null) {
+            boolean hasUpdate = Classifier.isNewerVersion(
+                    installed.id(), installed.datePublished(), newestShown.id(), newestShown.datePublished());
+            String scopeLabel = newestForCurrent != null ? " (MC " + currentMc + ")" : " (latest overall)";
+            String url = Classifier.versionUrl(slugOrId, newestShown.id());
+            Component newestLine = Component.text("  Newest: ", NamedTextColor.GRAY)
+                    .append(Component.text(newestShown.versionNumber() + scopeLabel,
+                            hasUpdate ? COLOR_WAITING : COLOR_READY));
+            if (hasUpdate) {
+                newestLine = newestLine.append(Component.text(" · update available", COLOR_WAITING));
+            } else {
+                newestLine = newestLine.append(Component.text(" · up to date", COLOR_READY));
+            }
+            if (url != null) {
+                newestLine = newestLine.append(Component.text(" "))
+                        .append(openLink("[download]", url, "Open version page: " + url));
+            }
+            lines.add(newestLine);
+        }
+
+        if (checkArgs.targetVersion() != null) {
+            String target = checkArgs.targetVersion();
+            ProjectVersion match = newestMatchingVersion(versions, target);
+            if (match != null) {
+                String url = Classifier.versionUrl(slugOrId, match.id());
+                Component supportLine = Component.text("  ✓ Supports MC " + target + ": " + match.versionNumber(),
+                        COLOR_READY);
+                if (url != null) {
+                    supportLine = supportLine.append(Component.text(" "))
+                            .append(openLink("[open]", url, "Open version page: " + url));
+                }
+                lines.add(supportLine);
+            } else {
+                String projectUrl = Classifier.versionUrl(slugOrId, null);
+                Component waitLine = Component.text("  • Waiting for MC " + target, COLOR_WAITING);
+                if (newestMc != null) {
+                    waitLine = waitLine.append(Component.text(" (newest MC: " + newestMc + ")", NamedTextColor.GRAY));
+                }
+                if (projectUrl != null) {
+                    waitLine = waitLine.append(Component.text(" "))
+                            .append(openLink("[open]", projectUrl, "Open project page: " + projectUrl));
+                }
+                lines.add(waitLine);
+            }
+        }
+        return lines;
+    }
+
+    private List<InstalledPlugin> listInstalledPlugins(Path pluginsDir) throws IOException {
+        if (pluginsDir == null || !Files.isDirectory(pluginsDir)) {
+            throw new IOException("plugins/ folder not found.");
+        }
+        List<InstalledPlugin> result = new ArrayList<>();
+        try (Stream<Path> files = Files.list(pluginsDir)) {
+            List<Path> jars = files
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .sorted()
+                    .toList();
+            for (Path jar : jars) {
+                if (selfJar != null && jar.toAbsolutePath().normalize().equals(selfJar)) {
+                    continue;
+                }
+                result.add(readPluginMeta(jar));
+            }
+        }
+        result.sort(Comparator.comparing(InstalledPlugin::pluginName, String.CASE_INSENSITIVE_ORDER));
+        return result;
+    }
+
+    private static InstalledPlugin readPluginMeta(Path jarPath) {
+        String jarName = jarPath.getFileName().toString();
+        String fallbackName = jarName.substring(0, jarName.length() - 4);
+        try (JarFile jar = new JarFile(jarPath.toFile())) {
+            JarEntry entry = jar.getJarEntry("paper-plugin.yml");
+            if (entry == null) {
+                entry = jar.getJarEntry("plugin.yml");
+            }
+            if (entry != null) {
+                try (InputStream in = jar.getInputStream(entry);
+                     InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                    YamlConfiguration yaml = YamlConfiguration.loadConfiguration(reader);
+                    String name = yaml.getString("name");
+                    if (name == null || name.isBlank()) {
+                        name = fallbackName;
+                    }
+                    String version = yaml.getString("version");
+                    String description = yaml.getString("description");
+                    List<String> authors = new ArrayList<>(yaml.getStringList("authors"));
+                    String singleAuthor = yaml.getString("author");
+                    if (singleAuthor != null && !singleAuthor.isBlank() && !authors.contains(singleAuthor)) {
+                        authors.add(0, singleAuthor);
+                    }
+                    return new InstalledPlugin(jarName, name.trim(), version, description, authors, jarPath);
+                }
+            }
+        } catch (IOException ignored) {
+            // Fall back to jar filename if metadata cannot be read.
+        }
+        return new InstalledPlugin(jarName, fallbackName, null, null, List.of(), jarPath);
+    }
+
+    private static InstalledPlugin findInstalledPlugin(List<InstalledPlugin> plugins, String rawQuery) {
+        String query = rawQuery.trim().toLowerCase(Locale.ROOT);
+        String compactQuery = query.replaceAll("[\\s_-]+", "");
+        for (InstalledPlugin p : plugins) {
+            String baseJar = p.jarName().toLowerCase(Locale.ROOT);
+            String noExt = baseJar.endsWith(".jar") ? baseJar.substring(0, baseJar.length() - 4) : baseJar;
+            if (p.pluginName().toLowerCase(Locale.ROOT).equals(query)
+                    || baseJar.equals(query)
+                    || noExt.equals(query)) {
+                return p;
+            }
+        }
+        for (InstalledPlugin p : plugins) {
+            if (p.pluginName().toLowerCase(Locale.ROOT).replaceAll("[\\s_-]+", "").equals(compactQuery)) {
+                return p;
+            }
+        }
+        InstalledPlugin prefixMatch = null;
+        for (InstalledPlugin p : plugins) {
+            if (p.pluginName().toLowerCase(Locale.ROOT).startsWith(query)) {
+                if (prefixMatch != null) {
+                    return null;
+                }
+                prefixMatch = p;
+            }
+        }
+        return prefixMatch;
+    }
+
+    private static ProjectVersion newestMatchingVersion(List<ProjectVersion> versions, String mcVersion) {
+        for (ProjectVersion v : versions) {
+            if (v.gameVersions().contains(mcVersion)) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private List<ProjectVersion> fetchProjectVersions(String projectId, boolean includeChangelog, String userAgent)
+            throws IOException, InterruptedException {
+        String encodedLoaders = URLEncoder.encode(GSON.toJson(toJsonArray(LOADERS)), StandardCharsets.UTF_8);
+        String url = MODRINTH_PROJECT_VERSIONS + URLEncoder.encode(projectId, StandardCharsets.UTF_8)
+                + "/version?loaders=" + encodedLoaders + "&include_changelog=" + includeChangelog;
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(TIMEOUT)
+                .header("User-Agent", userAgent)
+                .GET()
+                .build();
+        String responseBody = sendRequest(request, url);
+        JsonArray array = JsonParser.parseString(responseBody).getAsJsonArray();
+        List<ProjectVersion> result = new ArrayList<>(array.size());
+        for (JsonElement element : array) {
+            JsonObject obj = element.getAsJsonObject();
+            List<String> gameVersions = new ArrayList<>();
+            JsonElement gv = obj.get("game_versions");
+            if (gv != null && gv.isJsonArray()) {
+                for (JsonElement v : gv.getAsJsonArray()) {
+                    if (v != null && !v.isJsonNull()) {
+                        gameVersions.add(v.getAsString());
+                    }
+                }
+            }
+            result.add(new ProjectVersion(
+                    getString(obj, "id"),
+                    getString(obj, "version_number"),
+                    getString(obj, "version_type"),
+                    getString(obj, "date_published"),
+                    gameVersions,
+                    getString(obj, "changelog"),
+                    getString(obj, "changelog_url")));
+        }
+        result.sort((a, b) -> comparePublishedDatesDesc(a.datePublished(), b.datePublished()));
+        return result;
+    }
+
+    private static int comparePublishedDatesDesc(String a, String b) {
+        if (a == null && b == null) return 0;
+        if (a == null) return 1;
+        if (b == null) return -1;
+        try {
+            return Instant.parse(b).compareTo(Instant.parse(a));
+        } catch (Exception ignored) {
+            return b.compareTo(a);
+        }
+    }
 
     private List<Component> runCheck(Path pluginsDir, Classifier.CommandArgs parsed, String userAgent)
             throws IOException, InterruptedException {
@@ -314,7 +789,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                     getString(obj, "id"),
                     getString(obj, "project_id"),
                     getString(obj, "version_number"),
-                    getString(obj, "version_type")));
+                    getString(obj, "version_type"),
+                    getString(obj, "date_published")));
         }
         return result;
     }
@@ -420,16 +896,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 .append(Component.text(" · MC " + targetVersion
                         + (parsed.missingOnly() ? " (missing only)" : ""), NamedTextColor.GRAY)));
 
-        String bar = Classifier.progressBar(readyCount, total, BAR_WIDTH);
-        int emptyStart = bar.indexOf('░');
-        Component barComponent = emptyStart < 0
-                ? Component.text(bar, COLOR_READY)
-                : Component.text(bar.substring(0, emptyStart), COLOR_READY)
-                        .append(Component.text(bar.substring(emptyStart), NamedTextColor.DARK_GRAY));
-        lines.add(Component.text("[", NamedTextColor.GRAY)
-                .append(barComponent)
-                .append(Component.text("] ", NamedTextColor.GRAY))
-                .append(Component.text(Classifier.verdict(result), NamedTextColor.WHITE))
+        lines.add(progressLine(readyCount, total, "ready")
                 .append(Component.text(" · ", NamedTextColor.GRAY))
                 .append(Component.text("✓ " + readyCount + " ready", COLOR_READY))
                 .append(Component.text(" · ", NamedTextColor.GRAY))
@@ -510,6 +977,19 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                     .append(openLink("[open]", url, "Open on Modrinth: " + url));
         }
         return line;
+    }
+
+    private static Component progressLine(int count, int total, String label) {
+        String bar = Classifier.progressBar(count, total, BAR_WIDTH);
+        int emptyStart = bar.indexOf('░');
+        Component barComponent = emptyStart < 0
+                ? Component.text(bar, COLOR_READY)
+                : Component.text(bar.substring(0, emptyStart), COLOR_READY)
+                        .append(Component.text(bar.substring(emptyStart), NamedTextColor.DARK_GRAY));
+        return Component.text("[", NamedTextColor.GRAY)
+                .append(barComponent)
+                .append(Component.text("] ", NamedTextColor.GRAY))
+                .append(Component.text(count + " of " + total + " " + label, NamedTextColor.WHITE));
     }
 
     private static Component openLink(String label, String url, String hover) {
