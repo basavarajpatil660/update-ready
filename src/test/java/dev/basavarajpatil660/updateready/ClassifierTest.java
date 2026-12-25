@@ -23,5 +23,8 @@ public final class ClassifierTest {
         assert result.noBuild().equals(List.of("alpha.jar", "mid.jar")) : result.noBuild();
         assert result.unidentified().equals(List.of("local.jar")) : result.unidentified();
         assert Classifier.verdict(result).equals("2 of 5 ready") : Classifier.verdict(result);
+        assert Classifier.newestGameVersion(List.of("1.21.4", "26.3", "1.21.11", "26.2", "24w14a")).equals("26.3");
+        assert Classifier.newestGameVersion(List.of("1.21.4", "1.21.11", "1.21.1")).equals("1.21.11");
+        assert Classifier.newestGameVersion(List.of("24w14a", "1.21-pre1")) == null;
     }
 }

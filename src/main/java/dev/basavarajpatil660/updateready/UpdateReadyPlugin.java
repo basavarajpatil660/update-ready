@@ -46,6 +46,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_VERSION_FILES = "https://api.modrinth.com/v2/version_files";
     private static final String MODRINTH_VERSION_FILES_UPDATE = "https://api.modrinth.com/v2/version_files/update";
     private static final String MODRINTH_PROJECTS = "https://api.modrinth.com/v2/projects?ids=";
+    private static final String MODRINTH_PROJECT_VERSIONS = "https://api.modrinth.com/v2/project/";
     private static final String MODRINTH_PROJECT_URL = "https://modrinth.com/project/";
     private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit");
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
@@ -128,7 +129,17 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         }
 
         Classifier.Result result = Classifier.classify(jarToHash, knownVersions.keySet(), readyVersions.keySet());
-        return formatReport(targetVersion, result, jarToHash, knownVersions, readyVersions, projects);
+        Map<String, String> newestMcByProject = new HashMap<>();
+        for (String jar : result.noBuild()) {
+            VersionInfo installed = knownVersions.get(jarToHash.get(jar));
+            if (installed != null && installed.projectId() != null && !newestMcByProject.containsKey(installed.projectId())) {
+                String newest = fetchNewestGameVersion(installed.projectId(), userAgent);
+                if (newest != null) {
+                    newestMcByProject.put(installed.projectId(), newest);
+                }
+            }
+        }
+        return formatReport(targetVersion, result, jarToHash, knownVersions, readyVersions, projects, newestMcByProject);
     }
 
     private Map<String, String> hashPluginJars(Path pluginsDir) throws IOException {
@@ -205,6 +216,32 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return result;
     }
 
+    private String fetchNewestGameVersion(String projectId, String userAgent)
+            throws IOException, InterruptedException {
+        String encodedLoaders = URLEncoder.encode(GSON.toJson(toJsonArray(LOADERS)), StandardCharsets.UTF_8);
+        String url = MODRINTH_PROJECT_VERSIONS + URLEncoder.encode(projectId, StandardCharsets.UTF_8)
+                + "/version?loaders=" + encodedLoaders + "&include_changelog=false";
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(TIMEOUT)
+                .header("User-Agent", userAgent)
+                .GET()
+                .build();
+        String responseBody = sendRequest(request, url);
+        JsonArray versions = JsonParser.parseString(responseBody).getAsJsonArray();
+        List<String> gameVersions = new ArrayList<>();
+        for (JsonElement element : versions) {
+            JsonElement gv = element.getAsJsonObject().get("game_versions");
+            if (gv != null && gv.isJsonArray()) {
+                for (JsonElement v : gv.getAsJsonArray()) {
+                    if (v != null && !v.isJsonNull()) {
+                        gameVersions.add(v.getAsString());
+                    }
+                }
+            }
+        }
+        return Classifier.newestGameVersion(gameVersions);
+    }
+
     private String sendRequest(HttpRequest request, String url) throws IOException, InterruptedException {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         int status = response.statusCode();
@@ -236,7 +273,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             Map<String, String> jarToHash,
             Map<String, VersionInfo> knownVersions,
             Map<String, VersionInfo> readyVersions,
-            Map<String, ProjectInfo> projects) {
+            Map<String, ProjectInfo> projects,
+            Map<String, String> newestMcByProject) {
         List<Component> lines = new ArrayList<>();
         lines.add(Component.text("Update Ready report for " + targetVersion, NamedTextColor.AQUA, TextDecoration.BOLD));
         lines.add(Component.text(Classifier.verdict(result), NamedTextColor.WHITE, TextDecoration.BOLD)
@@ -254,7 +292,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             VersionInfo installed = knownVersions.get(hash);
             VersionInfo target = readyVersions.get(hash);
             ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
-            lines.add(formatPluginLine(jar, installed, target, project, NamedTextColor.GREEN));
+            lines.add(formatPluginLine(jar, installed, target, project, null, NamedTextColor.GREEN));
         }
 
         appendHeader(lines, "No build listed", result.noBuild().size(), NamedTextColor.RED);
@@ -262,7 +300,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             String hash = jarToHash.get(jar);
             VersionInfo installed = knownVersions.get(hash);
             ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
-            lines.add(formatPluginLine(jar, installed, null, project, NamedTextColor.RED));
+            String newestMc = installed != null ? newestMcByProject.get(installed.projectId()) : null;
+            lines.add(formatPluginLine(jar, installed, null, project, newestMc, NamedTextColor.RED));
         }
 
         appendHeader(lines, "Unidentified", result.unidentified().size(), NamedTextColor.YELLOW);
@@ -290,6 +329,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             VersionInfo installed,
             VersionInfo target,
             ProjectInfo project,
+            String newestMc,
             NamedTextColor color) {
         String name = (project != null && project.title() != null && !project.title().isEmpty())
                 ? project.title()
@@ -303,6 +343,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             if ("beta".equalsIgnoreCase(target.versionType()) || "alpha".equalsIgnoreCase(target.versionType())) {
                 line = line.append(Component.text(" [" + target.versionType().toLowerCase() + "]", NamedTextColor.GOLD));
             }
+        } else if (newestMc != null) {
+            line = line.append(Component.text(" (newest MC: " + newestMc + ")", NamedTextColor.GRAY));
         }
         String linkTarget = (project != null && project.slug() != null && !project.slug().isEmpty())
                 ? project.slug()
