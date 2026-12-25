@@ -89,5 +89,15 @@ public final class ClassifierTest {
         assert Classifier.matchesIgnore(Set.of("chunky"), "Chunky-Paper-1.5.123.jar", "Chunky");
         assert Classifier.matchesIgnore(Set.of("chunky-paper-1.5.123"), "Chunky-Paper-1.5.123.jar", "Chunky");
         assert !Classifier.matchesIgnore(Set.of("luckperms"), "Chunky-Paper-1.5.123.jar", "Chunky");
+
+        assert Classifier.isVersionAtLeast("26.3", "26.3");
+        assert Classifier.isVersionAtLeast("26.4", "26.3");
+        assert Classifier.isVersionAtLeast("26.4.1", "26.3");
+        assert !Classifier.isVersionAtLeast("26.2", "26.3");
+        assert !Classifier.isVersionAtLeast("1.21.11", "26.3");
+        assert !Classifier.isVersionAtLeast("24w14a", "26.3");
+        assert Classifier.isVersionAtLeast("26.3", "unknown");
+
+        assert Classifier.toAsciiSymbols("✓ • · █ ░ …").equals("+ * | # - ...");
     }
 }

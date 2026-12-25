@@ -15,6 +15,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -71,7 +72,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final TextColor COLOR_LINK = TextColor.color(0x6CC8D6);
     private static final TextColor COLOR_ERROR = TextColor.color(0xE57373);
     private static final int BAR_WIDTH = 10;
-    private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit");
+    private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit", "folia");
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
     private static final long GAME_VERSION_CACHE_MS = Duration.ofHours(6).toMillis();
@@ -96,7 +97,6 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             return List.of();
         }
         if (args.length == 1) {
-            refreshGameVersionsIfStale();
             String prefix = args[0].toLowerCase(Locale.ROOT);
             List<String> matches = new ArrayList<>();
             for (String sub : SUBCOMMANDS) {
@@ -104,11 +104,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                     matches.add(sub);
                 }
             }
-            for (String version : cachedGameVersions) {
-                if (version.toLowerCase(Locale.ROOT).startsWith(prefix)) {
-                    matches.add(version);
-                }
-            }
+            matches.addAll(completeVersions(args[0]));
             return matches;
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
@@ -143,9 +139,11 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private List<String> completeVersions(String rawPrefix) {
         refreshGameVersionsIfStale();
         String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        String currentMc = Bukkit.getMinecraftVersion();
         List<String> matches = new ArrayList<>();
         for (String version : cachedGameVersions) {
-            if (version.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+            if (Classifier.isVersionAtLeast(version, currentMc)
+                    && version.toLowerCase(Locale.ROOT).startsWith(prefix)) {
                 matches.add(version);
             }
         }
@@ -391,30 +389,31 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private void sendHelp(CommandSender sender) {
         List<Component> lines = new ArrayList<>();
         lines.add(Component.text("Update Ready " + getDescription().getVersion(), COLOR_LINK, TextDecoration.BOLD)
-                .append(Component.text(" · Commands", NamedTextColor.GRAY)));
-        lines.add(helpLine("/updateready <version>", "Full report for a target MC version"));
-        lines.add(helpLine("/updateready check <plugin> [version]", "Check one plugin and optional MC version"));
-        lines.add(helpLine("/updateready updates", "Plugins with updates for the current MC version"));
-        lines.add(helpLine("/updateready missing <version>", "Only plugins blocking an upgrade"));
-        lines.add(helpLine("/updateready info <plugin>", "Description, author, MC versions, links"));
-        lines.add(helpLine("/updateready changelog <plugin>", "Short latest changelog and link"));
-        lines.add(helpLine("/updateready find <name>", "Search Modrinth for top 5 plugins"));
-        lines.add(helpLine("/updateready ignore <plugin>", "Hide a plugin from reports"));
-        lines.add(helpLine("/updateready unignore <plugin>", "Show a hidden plugin again"));
-        lines.add(helpLine("/updateready export <version>", "Save a report to plugins/UpdateReady/"));
-        lines.add(helpLine("/updateready help", "Show this help message"));
+                .append(Component.text(" · /updateready", NamedTextColor.GRAY)));
+        lines.add(helpLine("<version>", "/updateready ", "Full report for a target MC version"));
+        lines.add(helpLine("check <plugin> [ver]", "/updateready check ", "Check one plugin and optional MC version"));
+        lines.add(helpLine("updates", "/updateready updates", "Plugins with updates for the current MC version"));
+        lines.add(helpLine("missing <version>", "/updateready missing ", "Only plugins blocking an upgrade"));
+        lines.add(helpLine("info <plugin>", "/updateready info ", "Description, author, MC versions, links"));
+        lines.add(helpLine("changelog <plugin>", "/updateready changelog ", "Short latest changelog and link"));
+        lines.add(helpLine("find <name>", "/updateready find ", "Search Modrinth for top 5 plugins"));
+        lines.add(helpLine("ignore <plugin>", "/updateready ignore ", "Hide a plugin from reports"));
+        lines.add(helpLine("unignore <plugin>", "/updateready unignore ", "Show a hidden plugin again"));
+        lines.add(helpLine("export <version>", "/updateready export ", "Save a report to plugins/UpdateReady/"));
+        lines.add(helpLine("help", "/updateready help", "Show this help message"));
         lines.add(Component.text("Links: ", NamedTextColor.GRAY)
                 .append(openLink("[Modrinth]", MODRINTH_SELF_URL, "Open on Modrinth: " + MODRINTH_SELF_URL))
                 .append(Component.text("  "))
                 .append(openLink("[GitHub]", GITHUB_URL, "Open GitHub: " + GITHUB_URL)));
         for (Component line : lines) {
-            sender.sendMessage(line);
+            sender.sendMessage(forSender(sender, line));
         }
     }
 
-    private static Component helpLine(String cmd, String desc) {
-        return Component.text("  " + cmd, COLOR_LINK)
-                .append(Component.text(" - " + desc, NamedTextColor.GRAY));
+    private static Component helpLine(String label, String suggest, String desc) {
+        return Component.text("  " + label, COLOR_LINK)
+                .clickEvent(ClickEvent.suggestCommand(suggest))
+                .hoverEvent(HoverEvent.showText(Component.text(desc)));
     }
 
     private record InstalledPlugin(String jarName, String pluginName, String version, String description,
@@ -446,7 +445,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         ignored.add(plugin.pluginName());
         getConfig().set("ignored", ignored);
         saveConfig();
-        sender.sendMessage(Component.text("✓ Ignored " + plugin.pluginName() + " (saved across restarts).", COLOR_READY));
+        sender.sendMessage(forSender(sender,
+                Component.text("✓ Ignored " + plugin.pluginName() + " (saved across restarts).", COLOR_READY)));
     }
 
     private void handleUnignore(CommandSender sender, String query) {
@@ -481,7 +481,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         }
         getConfig().set("ignored", ignored);
         saveConfig();
-        sender.sendMessage(Component.text("✓ Unignored " + removed + ".", COLOR_READY));
+        sender.sendMessage(forSender(sender, Component.text("✓ Unignored " + removed + ".", COLOR_READY)));
     }
 
     private record HashResult(Map<String, String> jarToHash, int ignoredCount) {}
@@ -546,8 +546,11 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         String title = getString(obj, "title");
         String slug = getString(obj, "slug");
         String desc = getString(obj, "description");
-        List<String> gameVersions = getStringList(obj, "game_versions");
-        List<String> loaders = getStringList(obj, "loaders");
+        List<ProjectVersion> versions = fetchProjectVersions(installed.projectId(), false, userAgent);
+        Set<String> gameVersions = new LinkedHashSet<>();
+        for (ProjectVersion v : versions) {
+            gameVersions.addAll(v.gameVersions());
+        }
 
         lines.add(Component.text("Update Ready · " + (title != null ? title : plugin.pluginName()),
                 COLOR_LINK, TextDecoration.BOLD));
@@ -562,11 +565,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 .append(Component.text(installed.versionNumber() != null ? installed.versionNumber() : plugin.version(),
                         NamedTextColor.WHITE)));
         lines.add(Component.text("  MC versions: ", NamedTextColor.GRAY)
-                .append(Component.text(Classifier.formatMcRange(gameVersions), NamedTextColor.WHITE)));
-        if (!loaders.isEmpty()) {
-            lines.add(Component.text("  Loaders: ", NamedTextColor.GRAY)
-                    .append(Component.text(String.join(", ", loaders), NamedTextColor.WHITE)));
-        }
+                .append(Component.text(Classifier.formatMcRange(List.copyOf(gameVersions)), NamedTextColor.WHITE)));
 
         Component links = Component.text("  Links: ", NamedTextColor.GRAY);
         boolean anyLink = false;
@@ -858,7 +857,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         if (newestShown != null) {
             boolean hasUpdate = Classifier.isNewerVersion(
                     installed.id(), installed.datePublished(), newestShown.id(), newestShown.datePublished());
-            String scopeLabel = newestForCurrent != null ? " (MC " + currentMc + ")" : " (latest overall)";
+            String scopeLabel = newestForCurrent != null ? " (for MC " + currentMc + ")" : " (latest overall)";
             String url = Classifier.versionUrl(slugOrId, newestShown.id());
             Component newestLine = Component.text("  Newest: ", NamedTextColor.GRAY)
                     .append(Component.text(newestShown.versionNumber() + scopeLabel,
@@ -1333,13 +1332,21 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 .hoverEvent(HoverEvent.showText(Component.text(hover)));
     }
 
+    private static Component forSender(CommandSender sender, Component component) {
+        if (!(sender instanceof ConsoleCommandSender)) {
+            return component;
+        }
+        return component.replaceText(b -> b.match("[✓•·█░…]")
+                .replacement((match, builder) -> Component.text(Classifier.toAsciiSymbols(match.group()))));
+    }
+
     private void sendMessages(CommandSender sender, List<Component> lines) {
         if (!isEnabled()) {
             return;
         }
         Bukkit.getScheduler().runTask(this, () -> {
             for (Component line : lines) {
-                sender.sendMessage(line);
+                sender.sendMessage(forSender(sender, line));
             }
         });
     }

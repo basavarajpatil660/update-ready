@@ -230,6 +230,25 @@ final class Classifier {
         return best;
     }
 
+    static boolean isVersionAtLeast(String version, String minimum) {
+        int[] vParts = parseVersionParts(version);
+        if (vParts == null) {
+            return false;
+        }
+        int[] minParts = parseVersionParts(minimum);
+        return minParts == null || compareParts(vParts, minParts) >= 0;
+    }
+
+    static String toAsciiSymbols(String text) {
+        return text
+                .replace("✓", "+")
+                .replace("•", "*")
+                .replace("·", "|")
+                .replace("█", "#")
+                .replace("░", "-")
+                .replace("…", "...");
+    }
+
     private static int[] parseVersionParts(String version) {
         if (version == null || version.isEmpty()) {
             return null;
