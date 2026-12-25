@@ -11,7 +11,7 @@ final class Classifier {
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
 
     record Result(List<String> ready, List<String> noBuild, List<String> unidentified) {}
-    record CommandArgs(String version, boolean missingOnly) {}
+    record CommandArgs(String version, boolean missingOnly, boolean export) {}
 
     private Classifier() {}
 
@@ -24,14 +24,17 @@ final class Classifier {
             return null;
         }
         boolean missingOnly = false;
+        boolean export = false;
         if (args.length == 2) {
             if ("missing".equalsIgnoreCase(args[1])) {
                 missingOnly = true;
+            } else if ("export".equalsIgnoreCase(args[1])) {
+                export = true;
             } else {
                 return null;
             }
         }
-        return new CommandArgs(version, missingOnly);
+        return new CommandArgs(version, missingOnly, export);
     }
 
     static Result classify(Map<String, String> jarToHash, Set<String> knownHashes, Set<String> readyHashes) {

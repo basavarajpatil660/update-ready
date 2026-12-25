@@ -10,6 +10,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -30,6 +31,8 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -52,6 +55,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
     private static final long GAME_VERSION_CACHE_MS = Duration.ofHours(6).toMillis();
+    private static final DateTimeFormatter EXPORT_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -80,8 +84,15 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             }
             return matches;
         }
-        if (args.length == 2 && "missing".startsWith(args[1].toLowerCase())) {
-            return List.of("missing");
+        if (args.length == 2) {
+            String prefix = args[1].toLowerCase();
+            List<String> matches = new ArrayList<>();
+            for (String sub : List.of("missing", "export")) {
+                if (sub.startsWith(prefix)) {
+                    matches.add(sub);
+                }
+            }
+            return matches;
         }
         return List.of();
     }
@@ -140,7 +151,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         }
         Classifier.CommandArgs parsed = Classifier.parseArgs(args);
         if (parsed == null) {
-            sender.sendMessage("Usage: /updateready <version> [missing] (for example: 1.21.4 or 26.4)");
+            sender.sendMessage("Usage: /updateready <version> [missing|export] (for example: 1.21.4 or 26.4)");
             return true;
         }
         if (!running.compareAndSet(false, true)) {
@@ -217,7 +228,26 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 }
             }
         }
-        return formatReport(parsed, result, jarToHash, knownVersions, readyVersions, projects, newestMcByProject);
+        List<Component> lines = formatReport(parsed, result, jarToHash, knownVersions, readyVersions, projects, newestMcByProject);
+        if (parsed.export()) {
+            Path exported = exportReport(lines);
+            lines.add(Component.text("Saved report to plugins/" + getDataFolder().getName() + "/" + exported.getFileName(), NamedTextColor.GRAY));
+        }
+        return lines;
+    }
+
+    private Path exportReport(List<Component> lines) throws IOException {
+        Path dataDir = getDataFolder().toPath();
+        Files.createDirectories(dataDir);
+        // Fixed timestamped filename — never build a path from raw command input.
+        Path target = dataDir.resolve("report-" + EXPORT_TIME.format(LocalDateTime.now()) + ".txt");
+        PlainTextComponentSerializer plain = PlainTextComponentSerializer.plainText();
+        List<String> textLines = new ArrayList<>(lines.size());
+        for (Component line : lines) {
+            textLines.add(plain.serialize(line));
+        }
+        Files.write(target, textLines, StandardCharsets.UTF_8);
+        return target;
     }
 
     private Map<String, String> hashPluginJars(Path pluginsDir) throws IOException {

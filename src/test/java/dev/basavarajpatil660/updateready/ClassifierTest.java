@@ -27,10 +27,12 @@ public final class ClassifierTest {
         assert Classifier.newestGameVersion(List.of("1.21.4", "1.21.11", "1.21.1")).equals("1.21.11");
         assert Classifier.newestGameVersion(List.of("24w14a", "1.21-pre1")) == null;
 
-        assert Classifier.parseArgs(new String[]{"26.3"}).equals(new Classifier.CommandArgs("26.3", false));
-        assert Classifier.parseArgs(new String[]{"26.4", "missing"}).equals(new Classifier.CommandArgs("26.4", true));
+        assert Classifier.parseArgs(new String[]{"26.3"}).equals(new Classifier.CommandArgs("26.3", false, false));
+        assert Classifier.parseArgs(new String[]{"26.4", "missing"}).equals(new Classifier.CommandArgs("26.4", true, false));
+        assert Classifier.parseArgs(new String[]{"26.3", "export"}).equals(new Classifier.CommandArgs("26.3", false, true));
         assert Classifier.parseArgs(new String[]{"abc"}) == null;
         assert Classifier.parseArgs(new String[]{"26.3", "unknown"}) == null;
+        assert Classifier.parseArgs(new String[]{"26.3", "../evil"}) == null;
         assert Classifier.parseArgs(new String[]{}) == null;
     }
 }

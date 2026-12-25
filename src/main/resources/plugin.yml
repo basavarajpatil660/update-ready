@@ -6,7 +6,7 @@ description: Checks which installed plugins have a Modrinth build for a target P
 commands:
   updateready:
     description: Check plugins against Modrinth for a target Minecraft version.
-    usage: /updateready <version> [missing]
+    usage: /updateready <version> [missing|export]
     permission: updateready.use
 permissions:
   updateready.use:
