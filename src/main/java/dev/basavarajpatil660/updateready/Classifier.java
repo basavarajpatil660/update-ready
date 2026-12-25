@@ -9,18 +9,23 @@ import java.util.regex.Pattern;
 
 final class Classifier {
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
+    static final String MODRINTH_PROJECT_URL = "https://modrinth.com/project/";
 
     record Result(List<String> ready, List<String> noBuild, List<String> unidentified) {}
     record CommandArgs(String version, boolean missingOnly, boolean export) {}
 
     private Classifier() {}
 
+    static boolean isVersion(String value) {
+        return value != null && VERSION_PATTERN.matcher(value).matches();
+    }
+
     static CommandArgs parseArgs(String[] args) {
         if (args == null || args.length == 0 || args.length > 2) {
             return null;
         }
         String version = args[0];
-        if (!VERSION_PATTERN.matcher(version).matches()) {
+        if (!isVersion(version)) {
             return null;
         }
         boolean missingOnly = false;
@@ -63,6 +68,22 @@ final class Classifier {
     static String verdict(Result result) {
         int total = result.ready().size() + result.noBuild().size() + result.unidentified().size();
         return result.ready().size() + " of " + total + " ready";
+    }
+
+    static String progressBar(int ready, int total, int width) {
+        int filled = total <= 0 ? 0 : Math.min(width, Math.max(0, (int) Math.round((ready * (double) width) / total)));
+        return "█".repeat(filled) + "░".repeat(Math.max(0, width - filled));
+    }
+
+    static String versionUrl(String projectSlugOrId, String versionId) {
+        if (projectSlugOrId == null || projectSlugOrId.isEmpty()) {
+            return null;
+        }
+        String base = MODRINTH_PROJECT_URL + projectSlugOrId;
+        if (versionId == null || versionId.isEmpty()) {
+            return base;
+        }
+        return base + "/version/" + versionId;
     }
 
     static String newestGameVersion(Iterable<String> versions) {

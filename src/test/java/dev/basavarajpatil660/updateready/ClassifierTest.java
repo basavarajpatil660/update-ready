@@ -44,5 +44,18 @@ public final class ClassifierTest {
         assert Classifier.parseArgs(new String[]{"26.3", "unknown"}) == null;
         assert Classifier.parseArgs(new String[]{"26.3", "../evil"}) == null;
         assert Classifier.parseArgs(new String[]{}) == null;
+
+        assert Classifier.isVersion("26.3");
+        assert Classifier.isVersion("1.21.4");
+        assert !Classifier.isVersion("abc");
+        assert Classifier.progressBar(0, 4, 10).equals("░░░░░░░░░░");
+        assert Classifier.progressBar(2, 4, 10).equals("█████░░░░░");
+        assert Classifier.progressBar(4, 4, 10).equals("██████████");
+        assert Classifier.progressBar(0, 0, 10).equals("░░░░░░░░░░");
+        assert Classifier.versionUrl("chunky", "OHR5NWjD")
+                .equals("https://modrinth.com/project/chunky/version/OHR5NWjD");
+        assert Classifier.versionUrl("chunky", null)
+                .equals("https://modrinth.com/project/chunky");
+        assert Classifier.versionUrl(null, "OHR5NWjD") == null;
     }
 }

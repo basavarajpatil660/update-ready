@@ -9,6 +9,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
@@ -50,7 +51,12 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_PROJECTS = "https://api.modrinth.com/v2/projects?ids=";
     private static final String MODRINTH_PROJECT_VERSIONS = "https://api.modrinth.com/v2/project/";
     private static final String MODRINTH_GAME_VERSIONS = "https://api.modrinth.com/v2/tag/game_version";
-    private static final String MODRINTH_PROJECT_URL = "https://modrinth.com/project/";
+    private static final TextColor COLOR_READY = TextColor.color(0x6FCF7C);
+    private static final TextColor COLOR_WAITING = TextColor.color(0xE3B35A);
+    private static final TextColor COLOR_UNKNOWN = TextColor.color(0xAAAAAA);
+    private static final TextColor COLOR_LINK = TextColor.color(0x6CC8D6);
+    private static final TextColor COLOR_ERROR = TextColor.color(0xE57373);
+    private static final int BAR_WIDTH = 10;
     private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit");
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
@@ -62,9 +68,11 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private final AtomicBoolean fetchingGameVersions = new AtomicBoolean(false);
     private volatile List<String> cachedGameVersions = List.of();
     private volatile long gameVersionsFetchedAt = 0L;
+    private volatile Path selfJar;
 
     @Override
     public void onEnable() {
+        selfJar = getFile().toPath().toAbsolutePath().normalize();
         refreshGameVersionsAsync();
     }
 
@@ -103,11 +111,16 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         }
     }
 
+    private String userAgent() {
+        return "basavarajpatil660/update-ready/" + getDescription().getVersion()
+                + " (https://github.com/basavarajpatil660/update-ready)";
+    }
+
     private void refreshGameVersionsAsync() {
         if (!fetchingGameVersions.compareAndSet(false, true)) {
             return;
         }
-        String userAgent = "basavarajpatil660/update-ready/" + getDescription().getVersion();
+        String userAgent = userAgent();
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
                 List<String> versions = fetchGameVersions(userAgent);
@@ -160,9 +173,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         }
 
         String targetVersion = parsed.version();
-        String userAgent = "basavarajpatil660/update-ready/" + getDescription().getVersion();
+        String userAgent = userAgent();
         Path pluginsDir = getDataFolder().toPath().toAbsolutePath().getParent();
-        sender.sendMessage("Checking plugins for " + targetVersion + "...");
+        sender.sendMessage(Component.text("Checking plugins for " + targetVersion + "...", NamedTextColor.GRAY));
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
@@ -170,7 +183,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 sendMessages(sender, lines);
             } catch (Exception e) {
                 getLogger().warning("Update Ready check failed: " + e.getMessage());
-                sendMessages(sender, List.of(Component.text("Update Ready failed: " + e.getMessage(), NamedTextColor.RED)));
+                sendMessages(sender, List.of(Component.text("! Network/check error: " + e.getMessage(), COLOR_ERROR)));
             } finally {
                 running.set(false);
             }
@@ -178,7 +191,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return true;
     }
 
-    private record VersionInfo(String projectId, String versionNumber, String versionType) {}
+    private record VersionInfo(String id, String projectId, String versionNumber, String versionType) {}
     private record ProjectInfo(String title, String slug) {}
 
     private List<Component> runCheck(Path pluginsDir, Classifier.CommandArgs parsed, String userAgent)
@@ -262,6 +275,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                     .sorted()
                     .toList();
             for (Path jar : jars) {
+                if (selfJar != null && jar.toAbsolutePath().normalize().equals(selfJar)) {
+                    continue;
+                }
                 jarToHash.put(jar.getFileName().toString(), sha512(jar));
             }
         }
@@ -295,6 +311,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         for (Map.Entry<String, JsonElement> entry : map.entrySet()) {
             JsonObject obj = entry.getValue().getAsJsonObject();
             result.put(entry.getKey(), new VersionInfo(
+                    getString(obj, "id"),
                     getString(obj, "project_id"),
                     getString(obj, "version_number"),
                     getString(obj, "version_type")));
@@ -354,10 +371,19 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         int status = response.statusCode();
         if (status == 429) {
-            throw new IOException("Modrinth rate limit hit (HTTP 429). Try again shortly.");
+            String retry = response.headers().firstValue("Retry-After").orElse(null);
+            String waitNote = retry != null ? " Retry in " + retry + "s." : " Try again shortly.";
+            throw new IOException("Modrinth rate limit hit (HTTP 429)." + waitNote);
         }
         if (status < 200 || status >= 300) {
             throw new IOException("Modrinth returned HTTP " + status + " for " + url);
+        }
+        long remaining = response.headers().firstValueAsLong("X-Ratelimit-Remaining").orElse(-1L);
+        if (remaining == 0L) {
+            long resetSec = Math.min(5L, response.headers().firstValueAsLong("X-Ratelimit-Reset").orElse(1L));
+            if (resetSec > 0L) {
+                Thread.sleep(resetSec * 1000L);
+            }
         }
         return response.body();
     }
@@ -384,51 +410,67 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             Map<String, ProjectInfo> projects,
             Map<String, String> newestMcByProject) {
         String targetVersion = parsed.version();
+        int readyCount = result.ready().size();
+        int waitingCount = result.noBuild().size();
+        int unknownCount = result.unidentified().size();
+        int total = readyCount + waitingCount + unknownCount;
+
         List<Component> lines = new ArrayList<>();
-        lines.add(Component.text("Update Ready report for " + targetVersion
-                + (parsed.missingOnly() ? " (missing only)" : ""), NamedTextColor.AQUA, TextDecoration.BOLD));
-        lines.add(Component.text(Classifier.verdict(result), NamedTextColor.WHITE, TextDecoration.BOLD)
-                .append(Component.text(" (", NamedTextColor.GRAY))
-                .append(Component.text(result.ready().size() + " ready", NamedTextColor.GREEN))
-                .append(Component.text(", ", NamedTextColor.GRAY))
-                .append(Component.text(result.noBuild().size() + " no build", NamedTextColor.RED))
-                .append(Component.text(", ", NamedTextColor.GRAY))
-                .append(Component.text(result.unidentified().size() + " unidentified", NamedTextColor.YELLOW))
-                .append(Component.text(")", NamedTextColor.GRAY)));
+        lines.add(Component.text("Update Ready", COLOR_LINK, TextDecoration.BOLD)
+                .append(Component.text(" · MC " + targetVersion
+                        + (parsed.missingOnly() ? " (missing only)" : ""), NamedTextColor.GRAY)));
+
+        String bar = Classifier.progressBar(readyCount, total, BAR_WIDTH);
+        int emptyStart = bar.indexOf('░');
+        Component barComponent = emptyStart < 0
+                ? Component.text(bar, COLOR_READY)
+                : Component.text(bar.substring(0, emptyStart), COLOR_READY)
+                        .append(Component.text(bar.substring(emptyStart), NamedTextColor.DARK_GRAY));
+        lines.add(Component.text("[", NamedTextColor.GRAY)
+                .append(barComponent)
+                .append(Component.text("] ", NamedTextColor.GRAY))
+                .append(Component.text(Classifier.verdict(result), NamedTextColor.WHITE))
+                .append(Component.text(" · ", NamedTextColor.GRAY))
+                .append(Component.text("✓ " + readyCount + " ready", COLOR_READY))
+                .append(Component.text(" · ", NamedTextColor.GRAY))
+                .append(Component.text("• " + waitingCount + " waiting", COLOR_WAITING))
+                .append(Component.text(" · ", NamedTextColor.GRAY))
+                .append(Component.text("? " + unknownCount + " unknown", COLOR_UNKNOWN)));
 
         if (!parsed.missingOnly()) {
-            appendHeader(lines, "Ready", result.ready().size(), NamedTextColor.GREEN);
+            appendHeader(lines, "✓ Ready", readyCount, COLOR_READY);
             for (String jar : result.ready()) {
                 String hash = jarToHash.get(jar);
                 VersionInfo installed = knownVersions.get(hash);
                 VersionInfo target = readyVersions.get(hash);
                 ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
-                lines.add(formatPluginLine(jar, installed, target, project, null, NamedTextColor.GREEN));
+                lines.add(formatPluginLine(jar, installed, target, project, null, "✓", COLOR_READY));
             }
         }
 
-        appendHeader(lines, "No build listed", result.noBuild().size(), NamedTextColor.RED);
+        appendHeader(lines, "• Waiting", waitingCount, COLOR_WAITING);
         for (String jar : result.noBuild()) {
             String hash = jarToHash.get(jar);
             VersionInfo installed = knownVersions.get(hash);
             ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
             String newestMc = installed != null ? newestMcByProject.get(installed.projectId()) : null;
-            lines.add(formatPluginLine(jar, installed, null, project, newestMc, NamedTextColor.RED));
+            lines.add(formatPluginLine(jar, installed, null, project, newestMc, "•", COLOR_WAITING));
         }
 
-        appendHeader(lines, "Unidentified", result.unidentified().size(), NamedTextColor.YELLOW);
+        appendHeader(lines, "? Unknown", unknownCount, COLOR_UNKNOWN);
         for (String jar : result.unidentified()) {
-            lines.add(Component.text("  - " + jar, NamedTextColor.YELLOW));
+            lines.add(Component.text("  ? " + jar, COLOR_UNKNOWN)
+                    .append(Component.text(" (not on Modrinth)", NamedTextColor.GRAY)));
         }
 
-        if (result.ready().isEmpty()) {
+        if (readyCount == 0 && total > 0) {
             lines.add(Component.text("Check that the version number is correct.", NamedTextColor.GRAY));
         }
         lines.add(Component.text("Ready means a build is listed, not that it is bug free.", NamedTextColor.GRAY));
         return lines;
     }
 
-    private static void appendHeader(List<Component> lines, String title, int count, NamedTextColor color) {
+    private static void appendHeader(List<Component> lines, String title, int count, TextColor color) {
         Component header = Component.text(title + " (" + count + ")", color, TextDecoration.BOLD);
         if (count == 0) {
             header = header.append(Component.text(": none", NamedTextColor.GRAY));
@@ -442,18 +484,19 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             VersionInfo target,
             ProjectInfo project,
             String newestMc,
-            NamedTextColor color) {
+            String symbol,
+            TextColor color) {
         String name = (project != null && project.title() != null && !project.title().isEmpty())
                 ? project.title()
                 : jar;
-        Component line = Component.text("  - " + name, color);
+        Component line = Component.text("  " + symbol + " " + name, color);
         if (installed != null && installed.versionNumber() != null) {
-            line = line.append(Component.text(" (" + installed.versionNumber() + ")", NamedTextColor.GRAY));
+            line = line.append(Component.text(" " + installed.versionNumber(), NamedTextColor.GRAY));
         }
         if (target != null && target.versionNumber() != null) {
             line = line.append(Component.text(" -> " + target.versionNumber(), color));
             if ("beta".equalsIgnoreCase(target.versionType()) || "alpha".equalsIgnoreCase(target.versionType())) {
-                line = line.append(Component.text(" [" + target.versionType().toLowerCase() + "]", NamedTextColor.GOLD));
+                line = line.append(Component.text(" [" + target.versionType().toLowerCase() + "]", COLOR_WAITING));
             }
         } else if (newestMc != null) {
             line = line.append(Component.text(" (newest MC: " + newestMc + ")", NamedTextColor.GRAY));
@@ -461,14 +504,18 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         String linkTarget = (project != null && project.slug() != null && !project.slug().isEmpty())
                 ? project.slug()
                 : (installed != null ? installed.projectId() : null);
-        if (linkTarget != null && !linkTarget.isEmpty()) {
-            String url = MODRINTH_PROJECT_URL + linkTarget;
+        String url = Classifier.versionUrl(linkTarget, target != null ? target.id() : null);
+        if (url != null) {
             line = line.append(Component.text(" "))
-                    .append(Component.text("[open]", NamedTextColor.AQUA)
-                            .clickEvent(ClickEvent.openUrl(url))
-                            .hoverEvent(HoverEvent.showText(Component.text("Open on Modrinth: " + url))));
+                    .append(openLink("[open]", url, "Open on Modrinth: " + url));
         }
         return line;
+    }
+
+    private static Component openLink(String label, String url, String hover) {
+        return Component.text(label, COLOR_LINK)
+                .clickEvent(ClickEvent.openUrl(url))
+                .hoverEvent(HoverEvent.showText(Component.text(hover)));
     }
 
     private void sendMessages(CommandSender sender, List<Component> lines) {
