@@ -16,6 +16,7 @@ final class Classifier {
     record Result(List<String> ready, List<String> noBuild, List<String> unidentified) {}
     record CommandArgs(String version, boolean missingOnly, boolean export) {}
     record CheckArgs(String pluginQuery, String targetVersion) {}
+    record ChangelogPreview(List<String> lines, boolean truncated) {}
 
     private Classifier() {}
 
@@ -118,6 +119,99 @@ final class Classifier {
             return base;
         }
         return base + "/version/" + versionId;
+    }
+
+    static String safeHttpUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        String trimmed = url.trim();
+        return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) ? trimmed : null;
+    }
+
+    static String formatDownloads(long count) {
+        if (count >= 1_000_000) {
+            return String.format(java.util.Locale.ROOT, "%.1fM", count / 1_000_000.0);
+        }
+        if (count >= 1_000) {
+            return String.format(java.util.Locale.ROOT, "%.1fK", count / 1_000.0);
+        }
+        return Long.toString(count);
+    }
+
+    static String formatMcRange(List<String> versions) {
+        if (versions == null || versions.isEmpty()) {
+            return "unknown";
+        }
+        String oldest = null;
+        String newest = null;
+        int[] oldestParts = null;
+        int[] newestParts = null;
+        for (String version : versions) {
+            int[] parts = parseVersionParts(version);
+            if (parts == null) {
+                continue;
+            }
+            if (oldestParts == null || compareParts(parts, oldestParts) < 0) {
+                oldest = version;
+                oldestParts = parts;
+            }
+            if (newestParts == null || compareParts(parts, newestParts) > 0) {
+                newest = version;
+                newestParts = parts;
+            }
+        }
+        if (oldest == null) {
+            return versions.get(0);
+        }
+        return oldest.equals(newest) ? oldest : oldest + " - " + newest + " (" + versions.size() + ")";
+    }
+
+    static ChangelogPreview formatChangelogLines(String raw, int maxLines) {
+        if (raw == null || raw.isBlank()) {
+            return new ChangelogPreview(List.of(), false);
+        }
+        List<String> cleaned = new ArrayList<>();
+        String[] rawLines = raw.split("\\r?\\n");
+        boolean truncated = false;
+        for (String rawLine : rawLines) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            line = line.replaceAll("^#{1,6}\\s+", "");
+            line = line.replaceAll("^[*+]\\s+", "- ");
+            line = line.replaceAll("\\[([^\\]]+)]\\([^)]+\\)", "$1");
+            line = line.replace("**", "").replace("__", "").replace("`", "");
+            if (line.length() > 100) {
+                line = line.substring(0, 99).trim() + "…";
+            }
+            if (cleaned.size() >= maxLines) {
+                truncated = true;
+                break;
+            }
+            cleaned.add(line);
+        }
+        return new ChangelogPreview(cleaned, truncated);
+    }
+
+    static boolean matchesIgnore(Set<String> ignoredLower, String jarName, String pluginName) {
+        if (ignoredLower == null || ignoredLower.isEmpty()) {
+            return false;
+        }
+        if (pluginName != null && ignoredLower.contains(pluginName.trim().toLowerCase(java.util.Locale.ROOT))) {
+            return true;
+        }
+        if (jarName != null) {
+            String lower = jarName.trim().toLowerCase(java.util.Locale.ROOT);
+            if (ignoredLower.contains(lower)) {
+                return true;
+            }
+            if (lower.endsWith(".jar") && ignoredLower.contains(lower.substring(0, lower.length() - 4))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static String newestGameVersion(Iterable<String> versions) {

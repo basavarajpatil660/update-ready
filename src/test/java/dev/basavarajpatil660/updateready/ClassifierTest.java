@@ -69,5 +69,25 @@ public final class ClassifierTest {
         assert Classifier.isNewerVersion("id1", "2026-12-18T00:00:00Z", "id2", "2026-12-19T00:00:00Z");
         assert !Classifier.isNewerVersion("id1", "2026-12-19T00:00:00Z", "id2", "2026-12-18T00:00:00Z");
         assert Classifier.isNewerVersion("id1", null, "id2", null);
+
+        assert Classifier.safeHttpUrl("https://example.com").equals("https://example.com");
+        assert Classifier.safeHttpUrl("javascript:alert(1)") == null;
+        assert Classifier.formatDownloads(950).equals("950");
+        assert Classifier.formatDownloads(5126).equals("5.1K");
+        assert Classifier.formatDownloads(3351968).equals("3.4M");
+        assert Classifier.formatMcRange(List.of("26.3", "1.21.4", "1.13.2", "26.4.1")).equals("1.13.2 - 26.4.1 (4)");
+        assert Classifier.formatMcRange(List.of("26.3")).equals("26.3");
+
+        String md = "# Title\n\n**Fix** [link](https://example.com)\n* item 1\n* item 2\n* item 3\n* item 4\n* item 5\n* item 6\n* item 7";
+        Classifier.ChangelogPreview preview = Classifier.formatChangelogLines(md, 8);
+        assert preview.lines().size() == 8 : preview.lines();
+        assert preview.truncated();
+        assert preview.lines().get(0).equals("Title");
+        assert preview.lines().get(1).equals("Fix link");
+        assert preview.lines().get(2).equals("- item 1");
+
+        assert Classifier.matchesIgnore(Set.of("chunky"), "Chunky-Paper-1.5.123.jar", "Chunky");
+        assert Classifier.matchesIgnore(Set.of("chunky-paper-1.5.123"), "Chunky-Paper-1.5.123.jar", "Chunky");
+        assert !Classifier.matchesIgnore(Set.of("luckperms"), "Chunky-Paper-1.5.123.jar", "Chunky");
     }
 }

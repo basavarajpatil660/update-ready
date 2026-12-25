@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.basavarajpatil660"
-version = "1.1.0"
+version = "1.2.0"
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
@@ -18,6 +18,7 @@ dependencies {
 }
 
 tasks.processResources {
+    inputs.property("version", project.version)
     filesMatching("plugin.yml") {
         expand("version" to project.version)
     }

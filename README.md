@@ -2,75 +2,59 @@
 
 Update Ready is a small, read-only Paper plugin that checks which `.jar` files in your server's `plugins/` folder have a build listed on Modrinth for a target Minecraft version.
 
-It does not have a config file, does not download files, and does not update plugins.
+It never downloads files and never replaces or updates any plugin jar. Its only saved state is `plugins/UpdateReady/config.yml` (for the ignore list) and timestamped `.txt` files created by `/updateready export <version>`.
 
 ## Compatibility
 
-Tested on Paper `26.3` build `278` only (running on JDK 26). The jar is compiled against `paper-api:1.21-R0.1-SNAPSHOT` with `api-version: '1.21'` and Java 21 bytecode, so it is built to target Paper `1.21+` and `26.x`, though other versions have not been tested yet.
+Tested on Paper `26.3` build `278` (running on JDK 26). The jar is compiled against `paper-api:1.21-R0.1-SNAPSHOT` with `api-version: '1.21'` and Java 21 bytecode, so it targets Paper `1.21+` and `26.x`.
 
 ## Install
 
-1. Download `update-ready-1.0.0.jar` from the `update-ready-jar` artifact in this repository's GitHub Actions build.
+1. Download `update-ready-1.2.0.jar` from the `update-ready-jar` artifact in this repository's GitHub Actions build.
 2. Put the jar directly inside your server's `plugins/` folder.
 3. Restart the server.
 
-## Command
+## Commands
 
-```text
-/updateready <version>
-```
+Only ops can run these commands (checked with `sender.isOp()`, and `updateready.use` defaults to `op`). Subcommands and installed plugin names tab-complete, and plugin names with spaces and any letter case are supported.
 
-Examples: `/updateready 26.3` or `/updateready 1.21.4`.
-
-- Only ops can run the command (checked with `sender.isOp()`, and `updateready.use` defaults to `op`).
-- The version must match `X.Y` or `X.Y.Z` (digits only, such as `26.4` or `1.21.4`).
-- File hashing (SHA-512) and Modrinth API calls run asynchronously off the main thread.
-- Only one check can run at a time. A second call while one is in progress prints `Check already running`.
-- If Modrinth returns a non-2xx status (including HTTP 429 rate limiting) or the request fails, the plugin prints an error message instead of reporting plugins as having no build.
-
-## How results are grouped
-
-Every `.jar` directly inside `plugins/` is hashed with SHA-512 and checked against two bulk Modrinth API calls (`POST /v2/version_files` and, if at least one jar is known, `POST /v2/version_files/update` filtered to loaders `paper`, `purpur`, `spigot`, and `bukkit`).
-
-| Result | Meaning |
+| Command | Description |
 | --- | --- |
-| `Ready` | Modrinth knows the jar and returned a build for the target version. |
-| `No build listed` | Modrinth knows the jar, but returned no build for the target version. |
-| `Unidentified` | Modrinth did not recognize the jar's SHA-512 hash. |
+| `/updateready <version>` | Full compatibility report for a target MC version |
+| `/updateready check <plugin> [version]` | One plugin: installed version, newest version, download link, and optional MC version support check |
+| `/updateready updates` | Installed plugins with a newer Modrinth version for the current server MC version |
+| `/updateready missing <version>` | Only plugins blocking an upgrade (waiting or unknown) |
+| `/updateready info <plugin>` | Description, author(s), supported MC versions, loaders, and clickable links |
+| `/updateready changelog <plugin>` | Short latest changelog (max 8 chat lines) and link |
+| `/updateready find <name>` | Search Modrinth for Paper/Purpur/Spigot/Bukkit plugins (top 5 clickable results) |
+| `/updateready ignore <plugin>` | Hide a plugin from reports (saved across restarts) |
+| `/updateready unignore <plugin>` | Show a hidden plugin again |
+| `/updateready export <version>` | Save a plain-text report to `plugins/UpdateReady/report-YYYYMMDD-HHmmss.txt` |
+| `/updateready help` | List every command with clickable Modrinth and GitHub links |
 
-If `Ready` is empty, the report adds: `Check that the version number is correct.`
-Every report ends with: `Ready means a build is listed, not that it is bug free.`
+Legacy syntax (`/updateready <version> missing` and `/updateready <version> export`) is still accepted.
 
-<details>
-<summary>Sample console output (Paper 26.3 build 278)</summary>
+Examples: `/updateready 26.3`, `/updateready check Chunky 26.4`, `/updateready find luckperms`.
 
-```text
-Checking plugins for 26.3...
-Update Ready report for 26.3:
-Ready (2): Chunky-Paper-1.5.123.jar, LuckPerms-Bukkit-5.5.95.jar
-No build listed (0): none
-Unidentified (1): update-ready-1.0.0.jar
-Ready means a build is listed, not that it is bug free.
-```
+## Output & Statuses
 
-```text
-Checking plugins for 99.9...
-Update Ready report for 99.9:
-Ready (0): none
-No build listed (2): Chunky-Paper-1.5.123.jar, LuckPerms-Bukkit-5.5.95.jar
-Unidentified (1): update-ready-1.0.0.jar
-Check that the version number is correct.
-Ready means a build is listed, not that it is bug free.
-```
+Every status uses both a symbol/word and a soft colour:
 
-</details>
+| Status | Meaning |
+| --- | --- |
+| `✓ Ready` (`#6FCF7C`) | Modrinth knows the jar and returned a build for the target version. |
+| `• Waiting` (`#E3B35A`) | Modrinth knows the jar, but returned no build for the target version (or an update is available). |
+| `? Unknown` (`#AAAAAA`) | Modrinth did not recognize the jar's SHA-512 hash. |
 
-## Limits
+Links use `#6CC8D6` and point to the matching Modrinth version page whenever a specific version is matched. Update Ready skips its own jar when scanning `plugins/`.
 
-- Checks Modrinth only. Plugins hosted elsewhere (or built locally) show up as `Unidentified`.
-- Checks only `.jar` files directly inside `plugins/`, not subfolders.
-- `"Ready"` only means Modrinth lists a build for that version and one of the checked loaders (`paper`, `purpur`, `spigot`, `bukkit`). It does not mean the build is bug free or compatible with your server setup.
-- Does not include a config file, automatic downloads, or updates.
+## Network & Limits
+
+- All SHA-512 hashing and Modrinth API requests run asynchronously with a 20s timeout and a `User-Agent` header.
+- Network errors (including HTTP 429 rate limits) print a clear error message and are never reported as "not found" or "not ready".
+- Only one async check runs at a time.
+- Checks Modrinth only and only `.jar` files directly inside `plugins/`.
+- `"Ready"` only means Modrinth lists a build for that version and one of the checked loaders (`paper`, `purpur`, `spigot`, `bukkit`), not that it is bug free.
 
 ## Note
 
