@@ -2,9 +2,12 @@ package dev.basavarajpatil660.updateready;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
@@ -16,9 +19,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
@@ -26,8 +31,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,6 +45,8 @@ import java.util.stream.Stream;
 public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_VERSION_FILES = "https://api.modrinth.com/v2/version_files";
     private static final String MODRINTH_VERSION_FILES_UPDATE = "https://api.modrinth.com/v2/version_files/update";
+    private static final String MODRINTH_PROJECTS = "https://api.modrinth.com/v2/projects?ids=";
+    private static final String MODRINTH_PROJECT_URL = "https://modrinth.com/project/";
     private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit");
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
     private static final Gson GSON = new Gson();
@@ -80,6 +89,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return true;
     }
 
+    private record VersionInfo(String projectId, String versionNumber, String versionType) {}
+    private record ProjectInfo(String title, String slug) {}
+
     private List<Component> runCheck(Path pluginsDir, String targetVersion, String userAgent)
             throws IOException, InterruptedException {
         Map<String, String> jarToHash = hashPluginJars(pluginsDir);
@@ -92,19 +104,31 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         JsonObject knownBody = new JsonObject();
         knownBody.add("hashes", toJsonArray(hashes));
         knownBody.addProperty("algorithm", "sha512");
-        Set<String> knownHashes = postForHashKeys(MODRINTH_VERSION_FILES, knownBody, userAgent);
-        Set<String> readyHashes = Set.of();
-        if (!knownHashes.isEmpty()) {
+        Map<String, VersionInfo> knownVersions = postForVersions(MODRINTH_VERSION_FILES, knownBody, userAgent);
+
+        Map<String, VersionInfo> readyVersions = Map.of();
+        Map<String, ProjectInfo> projects = Map.of();
+        if (!knownVersions.isEmpty()) {
             JsonObject updateBody = new JsonObject();
-            updateBody.add("hashes", toJsonArray(knownHashes));
+            updateBody.add("hashes", toJsonArray(knownVersions.keySet()));
             updateBody.addProperty("algorithm", "sha512");
             updateBody.add("loaders", toJsonArray(LOADERS));
             updateBody.add("game_versions", toJsonArray(List.of(targetVersion)));
-            readyHashes = postForHashKeys(MODRINTH_VERSION_FILES_UPDATE, updateBody, userAgent);
+            readyVersions = postForVersions(MODRINTH_VERSION_FILES_UPDATE, updateBody, userAgent);
+
+            Set<String> projectIds = new LinkedHashSet<>();
+            for (VersionInfo info : knownVersions.values()) {
+                if (info.projectId() != null && !info.projectId().isEmpty()) {
+                    projectIds.add(info.projectId());
+                }
+            }
+            if (!projectIds.isEmpty()) {
+                projects = fetchProjects(projectIds, userAgent);
+            }
         }
 
-        Classifier.Result result = Classifier.classify(jarToHash, knownHashes, readyHashes);
-        return formatReport(targetVersion, result);
+        Classifier.Result result = Classifier.classify(jarToHash, knownVersions.keySet(), readyVersions.keySet());
+        return formatReport(targetVersion, result, jarToHash, knownVersions, readyVersions, projects);
     }
 
     private Map<String, String> hashPluginJars(Path pluginsDir) throws IOException {
@@ -138,7 +162,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private Set<String> postForHashKeys(String url, JsonObject body, String userAgent)
+    private Map<String, VersionInfo> postForVersions(String url, JsonObject body, String userAgent)
             throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(TIMEOUT)
@@ -146,6 +170,42 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 .header("User-Agent", userAgent)
                 .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)))
                 .build();
+        String responseBody = sendRequest(request, url);
+        JsonObject map = JsonParser.parseString(responseBody).getAsJsonObject();
+        Map<String, VersionInfo> result = new HashMap<>();
+        for (Map.Entry<String, JsonElement> entry : map.entrySet()) {
+            JsonObject obj = entry.getValue().getAsJsonObject();
+            result.put(entry.getKey(), new VersionInfo(
+                    getString(obj, "project_id"),
+                    getString(obj, "version_number"),
+                    getString(obj, "version_type")));
+        }
+        return result;
+    }
+
+    private Map<String, ProjectInfo> fetchProjects(Set<String> projectIds, String userAgent)
+            throws IOException, InterruptedException {
+        String encodedIds = URLEncoder.encode(GSON.toJson(toJsonArray(projectIds)), StandardCharsets.UTF_8);
+        String url = MODRINTH_PROJECTS + encodedIds;
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(TIMEOUT)
+                .header("User-Agent", userAgent)
+                .GET()
+                .build();
+        String responseBody = sendRequest(request, url);
+        JsonArray array = JsonParser.parseString(responseBody).getAsJsonArray();
+        Map<String, ProjectInfo> result = new HashMap<>();
+        for (JsonElement element : array) {
+            JsonObject obj = element.getAsJsonObject();
+            String id = getString(obj, "id");
+            if (id != null) {
+                result.put(id, new ProjectInfo(getString(obj, "title"), getString(obj, "slug")));
+            }
+        }
+        return result;
+    }
+
+    private String sendRequest(HttpRequest request, String url) throws IOException, InterruptedException {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         int status = response.statusCode();
         if (status == 429) {
@@ -154,7 +214,12 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         if (status < 200 || status >= 300) {
             throw new IOException("Modrinth returned HTTP " + status + " for " + url);
         }
-        return JsonParser.parseString(response.body()).getAsJsonObject().keySet();
+        return response.body();
+    }
+
+    private static String getString(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return (el == null || el.isJsonNull()) ? null : el.getAsString();
     }
 
     private static JsonArray toJsonArray(Iterable<String> items) {
@@ -165,7 +230,13 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return array;
     }
 
-    private static List<Component> formatReport(String targetVersion, Classifier.Result result) {
+    private static List<Component> formatReport(
+            String targetVersion,
+            Classifier.Result result,
+            Map<String, String> jarToHash,
+            Map<String, VersionInfo> knownVersions,
+            Map<String, VersionInfo> readyVersions,
+            Map<String, ProjectInfo> projects) {
         List<Component> lines = new ArrayList<>();
         lines.add(Component.text("Update Ready report for " + targetVersion, NamedTextColor.AQUA, TextDecoration.BOLD));
         lines.add(Component.text(Classifier.verdict(result), NamedTextColor.WHITE, TextDecoration.BOLD)
@@ -176,9 +247,29 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 .append(Component.text(", ", NamedTextColor.GRAY))
                 .append(Component.text(result.unidentified().size() + " unidentified", NamedTextColor.YELLOW))
                 .append(Component.text(")", NamedTextColor.GRAY)));
-        appendSection(lines, "Ready", result.ready(), NamedTextColor.GREEN);
-        appendSection(lines, "No build listed", result.noBuild(), NamedTextColor.RED);
-        appendSection(lines, "Unidentified", result.unidentified(), NamedTextColor.YELLOW);
+
+        appendHeader(lines, "Ready", result.ready().size(), NamedTextColor.GREEN);
+        for (String jar : result.ready()) {
+            String hash = jarToHash.get(jar);
+            VersionInfo installed = knownVersions.get(hash);
+            VersionInfo target = readyVersions.get(hash);
+            ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
+            lines.add(formatPluginLine(jar, installed, target, project, NamedTextColor.GREEN));
+        }
+
+        appendHeader(lines, "No build listed", result.noBuild().size(), NamedTextColor.RED);
+        for (String jar : result.noBuild()) {
+            String hash = jarToHash.get(jar);
+            VersionInfo installed = knownVersions.get(hash);
+            ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
+            lines.add(formatPluginLine(jar, installed, null, project, NamedTextColor.RED));
+        }
+
+        appendHeader(lines, "Unidentified", result.unidentified().size(), NamedTextColor.YELLOW);
+        for (String jar : result.unidentified()) {
+            lines.add(Component.text("  - " + jar, NamedTextColor.YELLOW));
+        }
+
         if (result.ready().isEmpty()) {
             lines.add(Component.text("Check that the version number is correct.", NamedTextColor.GRAY));
         }
@@ -186,9 +277,44 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return lines;
     }
 
-    private static void appendSection(List<Component> lines, String title, List<String> jars, NamedTextColor color) {
-        lines.add(Component.text(title + " (" + jars.size() + "): ", color, TextDecoration.BOLD)
-                .append(Component.text(jars.isEmpty() ? "none" : String.join(", ", jars), color)));
+    private static void appendHeader(List<Component> lines, String title, int count, NamedTextColor color) {
+        Component header = Component.text(title + " (" + count + ")", color, TextDecoration.BOLD);
+        if (count == 0) {
+            header = header.append(Component.text(": none", NamedTextColor.GRAY));
+        }
+        lines.add(header);
+    }
+
+    private static Component formatPluginLine(
+            String jar,
+            VersionInfo installed,
+            VersionInfo target,
+            ProjectInfo project,
+            NamedTextColor color) {
+        String name = (project != null && project.title() != null && !project.title().isEmpty())
+                ? project.title()
+                : jar;
+        Component line = Component.text("  - " + name, color);
+        if (installed != null && installed.versionNumber() != null) {
+            line = line.append(Component.text(" (" + installed.versionNumber() + ")", NamedTextColor.GRAY));
+        }
+        if (target != null && target.versionNumber() != null) {
+            line = line.append(Component.text(" -> " + target.versionNumber(), color));
+            if ("beta".equalsIgnoreCase(target.versionType()) || "alpha".equalsIgnoreCase(target.versionType())) {
+                line = line.append(Component.text(" [" + target.versionType().toLowerCase() + "]", NamedTextColor.GOLD));
+            }
+        }
+        String linkTarget = (project != null && project.slug() != null && !project.slug().isEmpty())
+                ? project.slug()
+                : (installed != null ? installed.projectId() : null);
+        if (linkTarget != null && !linkTarget.isEmpty()) {
+            String url = MODRINTH_PROJECT_URL + linkTarget;
+            line = line.append(Component.text(" "))
+                    .append(Component.text("[open]", NamedTextColor.AQUA)
+                            .clickEvent(ClickEvent.openUrl(url))
+                            .hoverEvent(HoverEvent.showText(Component.text("Open on Modrinth: " + url))));
+        }
+        return line;
     }
 
     private void sendMessages(CommandSender sender, List<Component> lines) {
