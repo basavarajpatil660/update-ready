@@ -47,14 +47,89 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_VERSION_FILES_UPDATE = "https://api.modrinth.com/v2/version_files/update";
     private static final String MODRINTH_PROJECTS = "https://api.modrinth.com/v2/projects?ids=";
     private static final String MODRINTH_PROJECT_VERSIONS = "https://api.modrinth.com/v2/project/";
+    private static final String MODRINTH_GAME_VERSIONS = "https://api.modrinth.com/v2/tag/game_version";
     private static final String MODRINTH_PROJECT_URL = "https://modrinth.com/project/";
     private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit");
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
+    private static final long GAME_VERSION_CACHE_MS = Duration.ofHours(6).toMillis();
 
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean fetchingGameVersions = new AtomicBoolean(false);
+    private volatile List<String> cachedGameVersions = List.of();
+    private volatile long gameVersionsFetchedAt = 0L;
+
+    @Override
+    public void onEnable() {
+        refreshGameVersionsAsync();
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (!sender.isOp()) {
+            return List.of();
+        }
+        if (args.length == 1) {
+            refreshGameVersionsIfStale();
+            String prefix = args[0].toLowerCase();
+            List<String> matches = new ArrayList<>();
+            for (String version : cachedGameVersions) {
+                if (version.toLowerCase().startsWith(prefix)) {
+                    matches.add(version);
+                }
+            }
+            return matches;
+        }
+        return List.of();
+    }
+
+    private void refreshGameVersionsIfStale() {
+        if (cachedGameVersions.isEmpty() || System.currentTimeMillis() - gameVersionsFetchedAt > GAME_VERSION_CACHE_MS) {
+            refreshGameVersionsAsync();
+        }
+    }
+
+    private void refreshGameVersionsAsync() {
+        if (!fetchingGameVersions.compareAndSet(false, true)) {
+            return;
+        }
+        String userAgent = "basavarajpatil660/update-ready/" + getDescription().getVersion();
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                List<String> versions = fetchGameVersions(userAgent);
+                if (!versions.isEmpty()) {
+                    cachedGameVersions = List.copyOf(versions);
+                    gameVersionsFetchedAt = System.currentTimeMillis();
+                }
+            } catch (Exception e) {
+                getLogger().warning("Failed to refresh Modrinth game versions: " + e.getMessage());
+            } finally {
+                fetchingGameVersions.set(false);
+            }
+        });
+    }
+
+    private List<String> fetchGameVersions(String userAgent) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(MODRINTH_GAME_VERSIONS))
+                .timeout(TIMEOUT)
+                .header("User-Agent", userAgent)
+                .GET()
+                .build();
+        String responseBody = sendRequest(request, MODRINTH_GAME_VERSIONS);
+        JsonArray array = JsonParser.parseString(responseBody).getAsJsonArray();
+        List<String> releases = new ArrayList<>();
+        for (JsonElement element : array) {
+            JsonObject obj = element.getAsJsonObject();
+            String type = getString(obj, "version_type");
+            String version = getString(obj, "version");
+            if ("release".equals(type) && version != null && !version.isEmpty()) {
+                releases.add(version);
+            }
+        }
+        return releases;
+    }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
