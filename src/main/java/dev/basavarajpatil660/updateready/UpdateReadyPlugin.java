@@ -39,7 +39,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public final class UpdateReadyPlugin extends JavaPlugin {
@@ -50,7 +49,6 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_GAME_VERSIONS = "https://api.modrinth.com/v2/tag/game_version";
     private static final String MODRINTH_PROJECT_URL = "https://modrinth.com/project/";
     private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit");
-    private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
     private static final long GAME_VERSION_CACHE_MS = Duration.ofHours(6).toMillis();
@@ -81,6 +79,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 }
             }
             return matches;
+        }
+        if (args.length == 2 && "missing".startsWith(args[1].toLowerCase())) {
+            return List.of("missing");
         }
         return List.of();
     }
@@ -137,8 +138,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             sender.sendMessage("Only ops can run /updateready.");
             return true;
         }
-        if (args.length != 1 || !VERSION_PATTERN.matcher(args[0]).matches()) {
-            sender.sendMessage("Usage: /updateready <version> (for example: 1.21.4 or 26.4)");
+        Classifier.CommandArgs parsed = Classifier.parseArgs(args);
+        if (parsed == null) {
+            sender.sendMessage("Usage: /updateready <version> [missing] (for example: 1.21.4 or 26.4)");
             return true;
         }
         if (!running.compareAndSet(false, true)) {
@@ -146,14 +148,14 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             return true;
         }
 
-        String targetVersion = args[0];
+        String targetVersion = parsed.version();
         String userAgent = "basavarajpatil660/update-ready/" + getDescription().getVersion();
         Path pluginsDir = getDataFolder().toPath().toAbsolutePath().getParent();
         sender.sendMessage("Checking plugins for " + targetVersion + "...");
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
-                List<Component> lines = runCheck(pluginsDir, targetVersion, userAgent);
+                List<Component> lines = runCheck(pluginsDir, parsed, userAgent);
                 sendMessages(sender, lines);
             } catch (Exception e) {
                 getLogger().warning("Update Ready check failed: " + e.getMessage());
@@ -168,8 +170,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private record VersionInfo(String projectId, String versionNumber, String versionType) {}
     private record ProjectInfo(String title, String slug) {}
 
-    private List<Component> runCheck(Path pluginsDir, String targetVersion, String userAgent)
+    private List<Component> runCheck(Path pluginsDir, Classifier.CommandArgs parsed, String userAgent)
             throws IOException, InterruptedException {
+        String targetVersion = parsed.version();
         Map<String, String> jarToHash = hashPluginJars(pluginsDir);
         if (jarToHash.isEmpty()) {
             return List.of(Component.text("No .jar files found in plugins/.", NamedTextColor.YELLOW));
@@ -214,7 +217,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 }
             }
         }
-        return formatReport(targetVersion, result, jarToHash, knownVersions, readyVersions, projects, newestMcByProject);
+        return formatReport(parsed, result, jarToHash, knownVersions, readyVersions, projects, newestMcByProject);
     }
 
     private Map<String, String> hashPluginJars(Path pluginsDir) throws IOException {
@@ -343,15 +346,17 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     }
 
     private static List<Component> formatReport(
-            String targetVersion,
+            Classifier.CommandArgs parsed,
             Classifier.Result result,
             Map<String, String> jarToHash,
             Map<String, VersionInfo> knownVersions,
             Map<String, VersionInfo> readyVersions,
             Map<String, ProjectInfo> projects,
             Map<String, String> newestMcByProject) {
+        String targetVersion = parsed.version();
         List<Component> lines = new ArrayList<>();
-        lines.add(Component.text("Update Ready report for " + targetVersion, NamedTextColor.AQUA, TextDecoration.BOLD));
+        lines.add(Component.text("Update Ready report for " + targetVersion
+                + (parsed.missingOnly() ? " (missing only)" : ""), NamedTextColor.AQUA, TextDecoration.BOLD));
         lines.add(Component.text(Classifier.verdict(result), NamedTextColor.WHITE, TextDecoration.BOLD)
                 .append(Component.text(" (", NamedTextColor.GRAY))
                 .append(Component.text(result.ready().size() + " ready", NamedTextColor.GREEN))
@@ -361,13 +366,15 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 .append(Component.text(result.unidentified().size() + " unidentified", NamedTextColor.YELLOW))
                 .append(Component.text(")", NamedTextColor.GRAY)));
 
-        appendHeader(lines, "Ready", result.ready().size(), NamedTextColor.GREEN);
-        for (String jar : result.ready()) {
-            String hash = jarToHash.get(jar);
-            VersionInfo installed = knownVersions.get(hash);
-            VersionInfo target = readyVersions.get(hash);
-            ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
-            lines.add(formatPluginLine(jar, installed, target, project, null, NamedTextColor.GREEN));
+        if (!parsed.missingOnly()) {
+            appendHeader(lines, "Ready", result.ready().size(), NamedTextColor.GREEN);
+            for (String jar : result.ready()) {
+                String hash = jarToHash.get(jar);
+                VersionInfo installed = knownVersions.get(hash);
+                VersionInfo target = readyVersions.get(hash);
+                ProjectInfo project = installed != null ? projects.get(installed.projectId()) : null;
+                lines.add(formatPluginLine(jar, installed, target, project, null, NamedTextColor.GREEN));
+            }
         }
 
         appendHeader(lines, "No build listed", result.noBuild().size(), NamedTextColor.RED);

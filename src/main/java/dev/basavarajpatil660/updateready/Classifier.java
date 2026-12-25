@@ -5,11 +5,34 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 final class Classifier {
+    private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
+
     record Result(List<String> ready, List<String> noBuild, List<String> unidentified) {}
+    record CommandArgs(String version, boolean missingOnly) {}
 
     private Classifier() {}
+
+    static CommandArgs parseArgs(String[] args) {
+        if (args == null || args.length == 0 || args.length > 2) {
+            return null;
+        }
+        String version = args[0];
+        if (!VERSION_PATTERN.matcher(version).matches()) {
+            return null;
+        }
+        boolean missingOnly = false;
+        if (args.length == 2) {
+            if ("missing".equalsIgnoreCase(args[1])) {
+                missingOnly = true;
+            } else {
+                return null;
+            }
+        }
+        return new CommandArgs(version, missingOnly);
+    }
 
     static Result classify(Map<String, String> jarToHash, Set<String> knownHashes, Set<String> readyHashes) {
         List<String> ready = new ArrayList<>();
