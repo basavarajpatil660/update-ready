@@ -59,6 +59,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_VERSION_FILES_UPDATE = "https://api.modrinth.com/v2/version_files/update";
     private static final String MODRINTH_PROJECTS = "https://api.modrinth.com/v2/projects?ids=";
     private static final String MODRINTH_PROJECT_VERSIONS = "https://api.modrinth.com/v2/project/";
+    private static final String MODRINTH_GAME_VERSIONS = "https://api.modrinth.com/v2/tag/game_version";
     private static final String MODRINTH_SEARCH = "https://api.modrinth.com/v2/search?query=";
     private static final String GITHUB_URL = "https://github.com/basavarajpatil660";
     // No Modrinth slug exists in this repo (API returned 404); fallback URL as requested.
@@ -74,15 +75,90 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit", "folia");
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
+    private static final long GAME_VERSION_CACHE_MS = Duration.ofHours(6).toMillis();
     private static final DateTimeFormatter EXPORT_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean fetchingGameVersions = new AtomicBoolean(false);
+    private volatile GameVersionCache gameVersionCache;
     private volatile Path selfJar;
+
+    private record GameVersionCache(Set<String> versions, String latestRelease, long fetchedAt) {}
+    private record VersionCheck(boolean abort, Component message) {}
 
     @Override
     public void onEnable() {
         selfJar = getFile().toPath().toAbsolutePath().normalize();
+        warmGameVersionsAsync();
+    }
+
+    private void warmGameVersionsAsync() {
+        if (!fetchingGameVersions.compareAndSet(false, true)) {
+            return;
+        }
+        String ua = userAgent();
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                fetchAndCacheGameVersions(ua);
+            } catch (Exception e) {
+                getLogger().warning("Failed to fetch Modrinth game versions: " + e.getMessage());
+            } finally {
+                fetchingGameVersions.set(false);
+            }
+        });
+    }
+
+    private GameVersionCache getOrFetchGameVersions(String userAgent) {
+        GameVersionCache cache = gameVersionCache;
+        if (cache != null && System.currentTimeMillis() - cache.fetchedAt() <= GAME_VERSION_CACHE_MS) {
+            return cache;
+        }
+        try {
+            return fetchAndCacheGameVersions(userAgent);
+        } catch (Exception e) {
+            getLogger().warning("Failed to fetch Modrinth game versions: " + e.getMessage());
+            return cache;
+        }
+    }
+
+    private GameVersionCache fetchAndCacheGameVersions(String userAgent) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(MODRINTH_GAME_VERSIONS))
+                .timeout(TIMEOUT)
+                .header("User-Agent", userAgent)
+                .GET()
+                .build();
+        String responseBody = sendRequest(request, MODRINTH_GAME_VERSIONS);
+        JsonArray array = JsonParser.parseString(responseBody).getAsJsonArray();
+        Set<String> releases = new LinkedHashSet<>();
+        for (JsonElement element : array) {
+            JsonObject obj = element.getAsJsonObject();
+            String type = getString(obj, "version_type");
+            String version = getString(obj, "version");
+            if ("release".equals(type) && version != null && !version.isEmpty()) {
+                releases.add(version);
+            }
+        }
+        if (releases.isEmpty()) {
+            throw new IOException("Modrinth returned an empty game version list");
+        }
+        String latest = Classifier.newestGameVersion(releases);
+        GameVersionCache fresh = new GameVersionCache(Set.copyOf(releases), latest, System.currentTimeMillis());
+        gameVersionCache = fresh;
+        return fresh;
+    }
+
+    private VersionCheck validateGameVersion(String version, String userAgent) {
+        GameVersionCache cache = getOrFetchGameVersions(userAgent);
+        if (cache == null) {
+            return new VersionCheck(false, Component.text(
+                    "! Could not verify MC " + version + " (Modrinth version list unavailable).", COLOR_WAITING));
+        }
+        if (!cache.versions().contains(version)) {
+            return new VersionCheck(true, Component.text(
+                    "Minecraft " + version + " doesn't exist. Latest release: " + cache.latestRelease(), COLOR_WAITING));
+        }
+        return null;
     }
 
     @Override
@@ -760,6 +836,13 @@ public final class UpdateReadyPlugin extends JavaPlugin {
 
     private List<Component> runSingleCheck(Path pluginsDir, Classifier.CheckArgs checkArgs, String currentMc,
                                            String userAgent) throws IOException, InterruptedException {
+        VersionCheck versionCheck = checkArgs.targetVersion() != null
+                ? validateGameVersion(checkArgs.targetVersion(), userAgent)
+                : null;
+        if (versionCheck != null && versionCheck.abort()) {
+            return List.of(versionCheck.message());
+        }
+
         List<InstalledPlugin> installedPlugins = listInstalledPlugins(pluginsDir);
         InstalledPlugin plugin = findInstalledPlugin(installedPlugins, checkArgs.pluginQuery());
         if (plugin == null) {
@@ -770,6 +853,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         VersionInfo installed = lookupInstalledVersion(plugin, userAgent);
 
         List<Component> lines = new ArrayList<>();
+        if (versionCheck != null) {
+            lines.add(versionCheck.message());
+        }
         if (installed == null || installed.projectId() == null) {
             lines.add(Component.text("Update Ready · " + plugin.pluginName(), COLOR_LINK, TextDecoration.BOLD));
             lines.add(Component.text("  Installed: " + (plugin.version() != null ? plugin.version() : plugin.jarName()),
@@ -981,6 +1067,10 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private List<Component> runCheck(Path pluginsDir, Classifier.CommandArgs parsed, Set<String> ignored, String userAgent)
             throws IOException, InterruptedException {
         String targetVersion = parsed.version();
+        VersionCheck versionCheck = validateGameVersion(targetVersion, userAgent);
+        if (versionCheck != null && versionCheck.abort()) {
+            return List.of(versionCheck.message());
+        }
         HashResult hashed = hashPluginJarsFiltered(pluginsDir, ignored);
         Map<String, String> jarToHash = hashed.jarToHash();
         if (jarToHash.isEmpty()) {
@@ -1030,6 +1120,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             }
         }
         List<Component> lines = formatReport(parsed, result, jarToHash, knownVersions, readyVersions, projects, newestMcByProject);
+        if (versionCheck != null) {
+            lines.add(0, versionCheck.message());
+        }
         if (hashed.ignoredCount() > 0) {
             lines.add(Component.text("(" + hashed.ignoredCount() + " ignored)", NamedTextColor.GRAY));
         }
