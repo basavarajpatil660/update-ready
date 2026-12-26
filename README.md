@@ -1,65 +1,135 @@
+<div align="center">
+
+<img src="docs/images/logo.png" alt="Update Ready logo" width="140">
+
 # Update Ready
 
-Update Ready is a small, read-only Paper plugin that checks which `.jar` files in your server's `plugins/` folder have a build listed on Modrinth for a target Minecraft version.
+**Know which plugins will survive a Minecraft update, before you update.**
 
-It never downloads files and never replaces or updates any plugin jar. Its only saved state is `plugins/UpdateReady/config.yml` (for the ignore list) and timestamped `.txt` files created by `/ur export <version>`.
+![Paper](https://img.shields.io/badge/Paper%20%7C%20Purpur-1.20.6%20to%2026.3-2ea44f)
+![Java](https://img.shields.io/badge/Java-21%2B-orange)
+![Release](https://img.shields.io/github/v/release/basavarajpatil660/update-ready)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
-## Compatibility
+[Modrinth](https://modrinth.com/plugin/update-ready) · [Releases](https://github.com/basavarajpatil660/update-ready/releases) · [Report a bug](https://github.com/basavarajpatil660/update-ready/issues)
 
-Tested on Paper `26.3` build `278` (running on JDK 26). The jar is compiled against `paper-api:1.21-R0.1-SNAPSHOT` with `api-version: '1.21'` and Java 21 bytecode, so it targets Paper `1.21+` and `26.x`.
+</div>
 
-## Install
+---
 
-1. Download `update-ready-1.2.0.jar` from the `update-ready-jar` artifact in this repository's GitHub Actions build.
-2. Put the jar directly inside your server's `plugins/` folder.
-3. Restart the server.
+A new Minecraft version drops and you want it. The question is always the same: *which of my plugins will break?* Update Ready answers that from inside your server.
+
+```text
+> /ur check 26.4.1
+Update Ready · MC 26.4.1
+[█████░░░░░] 1 of 2 ready
+
+✓ Ready (1)
+  Chunky 1.5.123 [open]
+• Waiting (1)
+  LuckPerms v5.5.95-bukkit (newest MC: 26.4) [open]
+```
+
+## Screenshots
+
+![Upgrade check](docs/images/upgrade-check.png)
+
+<details>
+<summary><b>More screenshots</b></summary>
+
+![Help menu](docs/images/help.png)
+![Update check](docs/images/check.png)
+![Plugin info](docs/images/info.png)
+![Plugin search](docs/images/search.png)
+
+</details>
 
 ## Commands
 
-Only ops can run these commands (checked with `sender.isOp()`, and `updateready.use` defaults to `op`). Use `/ur` (alias for `/updateready`). Subcommands and installed plugin names tab-complete, and plugin names with spaces and any letter case are supported.
+| Command | What you get |
+|---|---|
+| `/ur check` | Updates for every plugin on your current version |
+| `/ur check 26.4.1` | Which plugins are ready for that version |
+| `/ur check <plugin> [version]` | One plugin only |
+| `/ur missing <version>` | Just the plugins holding you back |
+| `/ur info <plugin>` | Author, supported versions and links |
+| `/ur changelog <plugin>` | What changed in the latest release |
+| `/ur find <name>` | Search Modrinth from the game |
+| `/ur ignore <plugin>` | Hide a private or custom plugin |
+| `/ur unignore <plugin>` | Bring it back |
+| `/ur export <version>` | Save the report as a text file |
+| `/ur help` | The command list |
 
-| Command | Description |
-| --- | --- |
-| `/ur check` | Installed plugins with a newer Modrinth version for the current server MC version |
-| `/ur check <version>` | Full compatibility report for a target MC version |
-| `/ur check <plugin> [version]` | One plugin: installed version, newest version, download link, and optional MC version support check (installed plugin wins if a name matches a version) |
-| `/ur missing <version>` | Only plugins blocking an upgrade (waiting or unknown) |
-| `/ur info <plugin>` | Description, author(s), supported MC versions, loaders, and clickable links |
-| `/ur changelog <plugin>` | Short latest changelog (max 8 chat lines) and link |
-| `/ur find <name>` | Search Modrinth for Paper/Purpur/Spigot/Bukkit plugins (top 5 clickable results) |
-| `/ur ignore <plugin>` | Hide a plugin from reports (saved across restarts) |
-| `/ur unignore <plugin>` | Show a hidden plugin again |
-| `/ur export <version>` | Save a plain-text report to `plugins/UpdateReady/report-YYYYMMDD-HHmmss.txt` |
-| `/ur help` | List every command with clickable Modrinth and GitHub links |
+`/updateready` works everywhere `/ur` does.
 
-Legacy syntax (`/ur <version>`, `/ur <version> missing`, `/ur <version> export`, and `/ur updates`) is still accepted.
+## Reading a report
 
-Examples: `/ur check`, `/ur check 26.3`, `/ur check Chunky 26.4`, `/ur find luckperms`.
+| Mark | Meaning |
+|:---:|---|
+| 🟢 ✓ **Ready** | A build is listed for that version |
+| 🟡 • **Waiting** | No build for that version yet |
+| ⚪ ? **Unknown** | The jar isn't on Modrinth |
 
-## Output & Statuses
+## How it works
 
-Every status uses both a symbol/word and a soft colour:
+```mermaid
+flowchart LR
+  A[Jars in plugins/] --> B[Hash each file]
+  B --> C[Match on Modrinth]
+  C --> D{Build for that version?}
+  D -->|yes| E[Ready]
+  D -->|no| F[Waiting]
+  C -->|no match| G[Unknown]
+```
 
-| Status | Meaning |
-| --- | --- |
-| `✓ Ready` (`#6FCF7C`) | Modrinth knows the jar and returned a build for the target version. |
-| `• Waiting` (`#E3B35A`) | Modrinth knows the jar, but returned no build for the target version (or an update is available). |
-| `? Unknown` (`#AAAAAA`) | Modrinth did not recognize the jar's SHA-512 hash. |
+## Install
 
-Links use `#6CC8D6` and point to the matching Modrinth version page whenever a specific version is matched. Update Ready skips its own jar when scanning `plugins/`.
+1. Grab the jar from [Releases](https://github.com/basavarajpatil660/update-ready/releases).
+2. Put it in `plugins/` and restart.
+3. Run `/ur check`.
 
-## Network & Limits
+Ignored plugins are kept in the config, and exported reports go to `plugins/UpdateReady/`.
 
-- All SHA-512 hashing and Modrinth API requests run asynchronously with a 20s timeout and a `User-Agent` header.
-- Network errors (including HTTP 429 rate limits) print a clear error message and are never reported as "not found" or "not ready".
-- Only one async check runs at a time.
-- Checks Modrinth only and only `.jar` files directly inside `plugins/`.
-- `"Ready"` only means Modrinth lists a build for that version and one of the checked loaders (`paper`, `purpur`, `spigot`, `bukkit`), not that it is bug free.
+## Good to know
 
-## Note
+- **Ready means a build is listed**, not that it's bug free. Back up before you upgrade.
+- It **never downloads or replaces jars**. It only tells you.
+- Your server needs to reach `api.modrinth.com`.
+- Commands need op or the `updateready.use` permission.
 
-This project was written with AI assistance.
+## FAQ
+
+<details>
+<summary><b>Why does my plugin show as Unknown?</b></summary>
+
+The jar doesn't match any file on Modrinth. It may be private, custom, or downloaded from another site. Use `/ur find <name>` to look for it, or `/ur ignore <plugin>` to hide it.
+
+</details>
+
+<details>
+<summary><b>Do I need to update Update Ready when Minecraft updates?</b></summary>
+
+Not for new version numbers. The list of Minecraft versions comes from Modrinth.
+
+</details>
+
+<details>
+<summary><b>Does it run on Spigot?</b></summary>
+
+No. It uses Paper features, so use Paper or Purpur.
+
+</details>
+
+## Build from source
+
+You need JDK 21 and Gradle.
+
+```bash
+gradle build
+```
+
+The jar lands in `build/libs/`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT
