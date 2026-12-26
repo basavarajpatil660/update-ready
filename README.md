@@ -11,7 +11,7 @@
 ![Release](https://img.shields.io/github/v/release/basavarajpatil660/update-ready)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-[Modrinth](https://modrinth.com/plugin/update-ready) · [Releases](https://github.com/basavarajpatil660/update-ready/releases) · [Report a bug](https://github.com/basavarajpatil660/update-ready/issues)
+[Download](https://github.com/basavarajpatil660/update-ready/releases) · [Modrinth](https://modrinth.com/plugin/update-ready) · [Discord](https://discord.gg/Gy4KpH9Qq4) · [FAQ](#faq) · [Report a bug](https://github.com/basavarajpatil660/update-ready/issues)
 
 </div>
 
