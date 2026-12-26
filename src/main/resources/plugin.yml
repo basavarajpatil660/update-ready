@@ -5,10 +5,11 @@ api-version: '1.21'
 description: Checks which installed plugins have a Modrinth build for a target Paper version.
 commands:
   updateready:
+    aliases: [ur]
     description: Check plugins against Modrinth for Minecraft version upgrades.
-    usage: /updateready <version|help|check|updates|missing|info|changelog|find|ignore|unignore|export>
+    usage: /ur <check|missing|info|changelog|find|ignore|unignore|export|help|version>
     permission: updateready.use
 permissions:
   updateready.use:
-    description: Allows running /updateready.
+    description: Allows running /ur and /updateready.
     default: op

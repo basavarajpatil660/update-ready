@@ -59,13 +59,12 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final String MODRINTH_VERSION_FILES_UPDATE = "https://api.modrinth.com/v2/version_files/update";
     private static final String MODRINTH_PROJECTS = "https://api.modrinth.com/v2/projects?ids=";
     private static final String MODRINTH_PROJECT_VERSIONS = "https://api.modrinth.com/v2/project/";
-    private static final String MODRINTH_GAME_VERSIONS = "https://api.modrinth.com/v2/tag/game_version";
     private static final String MODRINTH_SEARCH = "https://api.modrinth.com/v2/search?query=";
     private static final String GITHUB_URL = "https://github.com/basavarajpatil660";
     // No Modrinth slug exists in this repo (API returned 404); fallback URL as requested.
     private static final String MODRINTH_SELF_URL = "https://modrinth.com/plugin/update-ready";
     private static final List<String> SUBCOMMANDS = List.of(
-            "help", "check", "updates", "missing", "info", "changelog", "find", "ignore", "unignore", "export");
+            "help", "check", "missing", "info", "changelog", "find", "ignore", "unignore", "export");
     private static final TextColor COLOR_READY = TextColor.color(0x6FCF7C);
     private static final TextColor COLOR_WAITING = TextColor.color(0xE3B35A);
     private static final TextColor COLOR_UNKNOWN = TextColor.color(0xAAAAAA);
@@ -75,20 +74,15 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit", "folia");
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
-    private static final long GAME_VERSION_CACHE_MS = Duration.ofHours(6).toMillis();
     private static final DateTimeFormatter EXPORT_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicBoolean fetchingGameVersions = new AtomicBoolean(false);
-    private volatile List<String> cachedGameVersions = List.of();
-    private volatile long gameVersionsFetchedAt = 0L;
     private volatile Path selfJar;
 
     @Override
     public void onEnable() {
         selfJar = getFile().toPath().toAbsolutePath().normalize();
-        refreshGameVersionsAsync();
     }
 
     @Override
@@ -104,14 +98,10 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                     matches.add(sub);
                 }
             }
-            matches.addAll(completeVersions(args[0]));
             return matches;
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2) {
-            if ("missing".equals(sub) || "export".equals(sub)) {
-                return completeVersions(args[1]);
-            }
             if ("check".equals(sub) || "info".equals(sub) || "changelog".equals(sub) || "ignore".equals(sub)) {
                 return completePluginNames(args[1]);
             }
@@ -128,26 +118,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 }
                 return matches;
             }
-            return List.of();
-        }
-        if ("check".equals(sub)) {
-            return completeVersions(args[args.length - 1]);
         }
         return List.of();
-    }
-
-    private List<String> completeVersions(String rawPrefix) {
-        refreshGameVersionsIfStale();
-        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
-        String currentMc = Bukkit.getMinecraftVersion();
-        List<String> matches = new ArrayList<>();
-        for (String version : cachedGameVersions) {
-            if (Classifier.isVersionAtLeast(version, currentMc)
-                    && version.toLowerCase(Locale.ROOT).startsWith(prefix)) {
-                matches.add(version);
-            }
-        }
-        return matches;
     }
 
     private List<String> completePluginNames(String rawPrefix) {
@@ -186,55 +158,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         return set;
     }
 
-    private void refreshGameVersionsIfStale() {
-        if (cachedGameVersions.isEmpty() || System.currentTimeMillis() - gameVersionsFetchedAt > GAME_VERSION_CACHE_MS) {
-            refreshGameVersionsAsync();
-        }
-    }
-
     private String userAgent() {
         return "basavarajpatil660/update-ready/" + getDescription().getVersion()
                 + " (https://github.com/basavarajpatil660/update-ready)";
-    }
-
-    private void refreshGameVersionsAsync() {
-        if (!fetchingGameVersions.compareAndSet(false, true)) {
-            return;
-        }
-        String userAgent = userAgent();
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            try {
-                List<String> versions = fetchGameVersions(userAgent);
-                if (!versions.isEmpty()) {
-                    cachedGameVersions = List.copyOf(versions);
-                    gameVersionsFetchedAt = System.currentTimeMillis();
-                }
-            } catch (Exception e) {
-                getLogger().warning("Failed to refresh Modrinth game versions: " + e.getMessage());
-            } finally {
-                fetchingGameVersions.set(false);
-            }
-        });
-    }
-
-    private List<String> fetchGameVersions(String userAgent) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(MODRINTH_GAME_VERSIONS))
-                .timeout(TIMEOUT)
-                .header("User-Agent", userAgent)
-                .GET()
-                .build();
-        String responseBody = sendRequest(request, MODRINTH_GAME_VERSIONS);
-        JsonArray array = JsonParser.parseString(responseBody).getAsJsonArray();
-        List<String> releases = new ArrayList<>();
-        for (JsonElement element : array) {
-            JsonObject obj = element.getAsJsonObject();
-            String type = getString(obj, "version_type");
-            String version = getString(obj, "version");
-            if ("release".equals(type) && version != null && !version.isEmpty()) {
-                releases.add(version);
-            }
-        }
-        return releases;
     }
 
     private Path pluginsDir() {
@@ -244,7 +170,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!sender.isOp()) {
-            sender.sendMessage(Component.text("Only ops can run /updateready.", COLOR_ERROR));
+            sender.sendMessage(Component.text("Only ops can run /ur.", COLOR_ERROR));
             return true;
         }
         if (args.length == 0 || "help".equalsIgnoreCase(args[0])) {
@@ -257,7 +183,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         switch (sub) {
             case "missing" -> {
                 if (rest.length != 1 || !Classifier.isVersion(rest[0])) {
-                    sender.sendMessage(Component.text("Usage: /updateready missing <version>", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur missing <version>", COLOR_WAITING));
                     return true;
                 }
                 startReportTask(sender, new Classifier.CommandArgs(rest[0], true, false));
@@ -265,7 +191,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             }
             case "export" -> {
                 if (rest.length != 1 || !Classifier.isVersion(rest[0])) {
-                    sender.sendMessage(Component.text("Usage: /updateready export <version>", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur export <version>", COLOR_WAITING));
                     return true;
                 }
                 startReportTask(sender, new Classifier.CommandArgs(rest[0], false, true));
@@ -273,22 +199,34 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             }
             case "updates" -> {
                 if (rest.length != 0) {
-                    sender.sendMessage(Component.text("Usage: /updateready updates", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur updates", COLOR_WAITING));
                     return true;
                 }
-                String currentMc = Bukkit.getMinecraftVersion();
-                Set<String> ignored = ignoredLowerSet();
-                runAsyncTask(sender, "Checking for updates on MC " + currentMc + "...",
-                        (pluginsDir, ua) -> runUpdates(pluginsDir, currentMc, ignored, ua));
+                startUpdatesTask(sender);
                 return true;
             }
             case "check" -> {
-                Classifier.CheckArgs checkArgs = Classifier.parseCheckArgs(rest);
-                if (checkArgs == null) {
-                    sender.sendMessage(Component.text("Usage: /updateready check <plugin> [version]", COLOR_WAITING));
+                if (rest.length == 0) {
+                    startUpdatesTask(sender);
                     return true;
                 }
                 String currentMc = Bukkit.getMinecraftVersion();
+                if (rest.length == 1 && Classifier.isVersion(rest[0])) {
+                    String arg = rest[0];
+                    Set<String> ignored = ignoredLowerSet();
+                    runAsyncTask(sender, "Checking " + arg + "...", (pluginsDir, ua) -> {
+                        if (findInstalledPlugin(listInstalledPlugins(pluginsDir), arg) != null) {
+                            return runSingleCheck(pluginsDir, new Classifier.CheckArgs(arg, null), currentMc, ua);
+                        }
+                        return runCheck(pluginsDir, new Classifier.CommandArgs(arg, false, false), ignored, ua);
+                    });
+                    return true;
+                }
+                Classifier.CheckArgs checkArgs = Classifier.parseCheckArgs(rest);
+                if (checkArgs == null) {
+                    sender.sendMessage(Component.text("Usage: /ur check [plugin|version] [version]", COLOR_WAITING));
+                    return true;
+                }
                 String status = "Checking " + checkArgs.pluginQuery()
                         + (checkArgs.targetVersion() != null ? " for " + checkArgs.targetVersion() : "") + "...";
                 runAsyncTask(sender, status,
@@ -298,7 +236,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             case "info" -> {
                 String query = String.join(" ", rest).trim();
                 if (query.isEmpty()) {
-                    sender.sendMessage(Component.text("Usage: /updateready info <plugin>", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur info <plugin>", COLOR_WAITING));
                     return true;
                 }
                 runAsyncTask(sender, "Fetching info for " + query + "...",
@@ -308,7 +246,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             case "changelog" -> {
                 String query = String.join(" ", rest).trim();
                 if (query.isEmpty()) {
-                    sender.sendMessage(Component.text("Usage: /updateready changelog <plugin>", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur changelog <plugin>", COLOR_WAITING));
                     return true;
                 }
                 runAsyncTask(sender, "Fetching changelog for " + query + "...",
@@ -318,7 +256,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             case "find" -> {
                 String query = String.join(" ", rest).trim();
                 if (query.isEmpty()) {
-                    sender.sendMessage(Component.text("Usage: /updateready find <name>", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur find <name>", COLOR_WAITING));
                     return true;
                 }
                 runAsyncTask(sender, "Searching Modrinth for " + query + "...",
@@ -328,7 +266,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             case "ignore" -> {
                 String query = String.join(" ", rest).trim();
                 if (query.isEmpty()) {
-                    sender.sendMessage(Component.text("Usage: /updateready ignore <plugin>", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur ignore <plugin>", COLOR_WAITING));
                     return true;
                 }
                 handleIgnore(sender, query);
@@ -337,7 +275,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             case "unignore" -> {
                 String query = String.join(" ", rest).trim();
                 if (query.isEmpty()) {
-                    sender.sendMessage(Component.text("Usage: /updateready unignore <plugin>", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Usage: /ur unignore <plugin>", COLOR_WAITING));
                     return true;
                 }
                 handleUnignore(sender, query);
@@ -346,13 +284,20 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             default -> {
                 Classifier.CommandArgs parsed = Classifier.parseArgs(args);
                 if (parsed == null) {
-                    sender.sendMessage(Component.text("Unknown command or invalid version. Try /updateready help", COLOR_WAITING));
+                    sender.sendMessage(Component.text("Unknown command or invalid version. Try /ur help", COLOR_WAITING));
                     return true;
                 }
                 startReportTask(sender, parsed);
                 return true;
             }
         }
+    }
+
+    private void startUpdatesTask(CommandSender sender) {
+        String currentMc = Bukkit.getMinecraftVersion();
+        Set<String> ignored = ignoredLowerSet();
+        runAsyncTask(sender, "Checking for updates on MC " + currentMc + "...",
+                (pluginsDir, ua) -> runUpdates(pluginsDir, currentMc, ignored, ua));
     }
 
     private void startReportTask(CommandSender sender, Classifier.CommandArgs parsed) {
@@ -389,18 +334,18 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private void sendHelp(CommandSender sender) {
         List<Component> lines = new ArrayList<>();
         lines.add(Component.text("Update Ready " + getDescription().getVersion(), COLOR_LINK, TextDecoration.BOLD)
-                .append(Component.text(" · /updateready", NamedTextColor.GRAY)));
-        lines.add(helpLine("<version>", "/updateready ", "Full report for a target MC version"));
-        lines.add(helpLine("check <plugin> [ver]", "/updateready check ", "Check one plugin and optional MC version"));
-        lines.add(helpLine("updates", "/updateready updates", "Plugins with updates for the current MC version"));
-        lines.add(helpLine("missing <version>", "/updateready missing ", "Only plugins blocking an upgrade"));
-        lines.add(helpLine("info <plugin>", "/updateready info ", "Description, author, MC versions, links"));
-        lines.add(helpLine("changelog <plugin>", "/updateready changelog ", "Short latest changelog and link"));
-        lines.add(helpLine("find <name>", "/updateready find ", "Search Modrinth for top 5 plugins"));
-        lines.add(helpLine("ignore <plugin>", "/updateready ignore ", "Hide a plugin from reports"));
-        lines.add(helpLine("unignore <plugin>", "/updateready unignore ", "Show a hidden plugin again"));
-        lines.add(helpLine("export <version>", "/updateready export ", "Save a report to plugins/UpdateReady/"));
-        lines.add(helpLine("help", "/updateready help", "Show this help message"));
+                .append(Component.text(" · /ur", NamedTextColor.GRAY)));
+        lines.add(helpLine("check", "/ur check", "Updates for the current MC version"));
+        lines.add(helpLine("check <version>", "/ur check ", "Full report for a target MC version"));
+        lines.add(helpLine("check <plugin> [ver]", "/ur check ", "Check one plugin and optional MC version"));
+        lines.add(helpLine("missing <version>", "/ur missing ", "Only plugins blocking an upgrade"));
+        lines.add(helpLine("info <plugin>", "/ur info ", "Description, author, MC versions, links"));
+        lines.add(helpLine("changelog <plugin>", "/ur changelog ", "Short latest changelog and link"));
+        lines.add(helpLine("find <name>", "/ur find ", "Search Modrinth for top 5 plugins"));
+        lines.add(helpLine("ignore <plugin>", "/ur ignore ", "Hide a plugin from reports"));
+        lines.add(helpLine("unignore <plugin>", "/ur unignore ", "Show a hidden plugin again"));
+        lines.add(helpLine("export <version>", "/ur export ", "Save a report to plugins/UpdateReady/"));
+        lines.add(helpLine("help", "/ur help", "Show this help message"));
         lines.add(Component.text("Links: ", NamedTextColor.GRAY)
                 .append(openLink("[Modrinth]", MODRINTH_SELF_URL, "Open on Modrinth: " + MODRINTH_SELF_URL))
                 .append(Component.text("  "))

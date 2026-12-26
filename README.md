@@ -2,7 +2,7 @@
 
 Update Ready is a small, read-only Paper plugin that checks which `.jar` files in your server's `plugins/` folder have a build listed on Modrinth for a target Minecraft version.
 
-It never downloads files and never replaces or updates any plugin jar. Its only saved state is `plugins/UpdateReady/config.yml` (for the ignore list) and timestamped `.txt` files created by `/updateready export <version>`.
+It never downloads files and never replaces or updates any plugin jar. Its only saved state is `plugins/UpdateReady/config.yml` (for the ignore list) and timestamped `.txt` files created by `/ur export <version>`.
 
 ## Compatibility
 
@@ -16,25 +16,25 @@ Tested on Paper `26.3` build `278` (running on JDK 26). The jar is compiled agai
 
 ## Commands
 
-Only ops can run these commands (checked with `sender.isOp()`, and `updateready.use` defaults to `op`). Subcommands and installed plugin names tab-complete, and plugin names with spaces and any letter case are supported.
+Only ops can run these commands (checked with `sender.isOp()`, and `updateready.use` defaults to `op`). Use `/ur` (alias for `/updateready`). Subcommands and installed plugin names tab-complete, and plugin names with spaces and any letter case are supported.
 
 | Command | Description |
 | --- | --- |
-| `/updateready <version>` | Full compatibility report for a target MC version |
-| `/updateready check <plugin> [version]` | One plugin: installed version, newest version, download link, and optional MC version support check |
-| `/updateready updates` | Installed plugins with a newer Modrinth version for the current server MC version |
-| `/updateready missing <version>` | Only plugins blocking an upgrade (waiting or unknown) |
-| `/updateready info <plugin>` | Description, author(s), supported MC versions, loaders, and clickable links |
-| `/updateready changelog <plugin>` | Short latest changelog (max 8 chat lines) and link |
-| `/updateready find <name>` | Search Modrinth for Paper/Purpur/Spigot/Bukkit plugins (top 5 clickable results) |
-| `/updateready ignore <plugin>` | Hide a plugin from reports (saved across restarts) |
-| `/updateready unignore <plugin>` | Show a hidden plugin again |
-| `/updateready export <version>` | Save a plain-text report to `plugins/UpdateReady/report-YYYYMMDD-HHmmss.txt` |
-| `/updateready help` | List every command with clickable Modrinth and GitHub links |
+| `/ur check` | Installed plugins with a newer Modrinth version for the current server MC version |
+| `/ur check <version>` | Full compatibility report for a target MC version |
+| `/ur check <plugin> [version]` | One plugin: installed version, newest version, download link, and optional MC version support check (installed plugin wins if a name matches a version) |
+| `/ur missing <version>` | Only plugins blocking an upgrade (waiting or unknown) |
+| `/ur info <plugin>` | Description, author(s), supported MC versions, loaders, and clickable links |
+| `/ur changelog <plugin>` | Short latest changelog (max 8 chat lines) and link |
+| `/ur find <name>` | Search Modrinth for Paper/Purpur/Spigot/Bukkit plugins (top 5 clickable results) |
+| `/ur ignore <plugin>` | Hide a plugin from reports (saved across restarts) |
+| `/ur unignore <plugin>` | Show a hidden plugin again |
+| `/ur export <version>` | Save a plain-text report to `plugins/UpdateReady/report-YYYYMMDD-HHmmss.txt` |
+| `/ur help` | List every command with clickable Modrinth and GitHub links |
 
-Legacy syntax (`/updateready <version> missing` and `/updateready <version> export`) is still accepted.
+Legacy syntax (`/ur <version>`, `/ur <version> missing`, `/ur <version> export`, and `/ur updates`) is still accepted.
 
-Examples: `/updateready 26.3`, `/updateready check Chunky 26.4`, `/updateready find luckperms`.
+Examples: `/ur check`, `/ur check 26.3`, `/ur check Chunky 26.4`, `/ur find luckperms`.
 
 ## Output & Statuses
 
