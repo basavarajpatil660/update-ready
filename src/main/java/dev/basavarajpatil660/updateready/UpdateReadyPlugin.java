@@ -969,10 +969,15 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                     .sorted()
                     .toList();
             for (Path jar : jars) {
-                if (selfJar != null && jar.toAbsolutePath().normalize().equals(selfJar)) {
+                if (selfJar != null && (jar.toAbsolutePath().normalize().equals(selfJar)
+                        || jar.getFileName().toString().equalsIgnoreCase(selfJar.getFileName().toString()))) {
                     continue;
                 }
-                result.add(readPluginMeta(jar));
+                InstalledPlugin meta = readPluginMeta(jar);
+                if (meta.pluginName().equalsIgnoreCase(getName())) {
+                    continue;
+                }
+                result.add(meta);
             }
         }
         result.sort(Comparator.comparing(InstalledPlugin::pluginName, String.CASE_INSENSITIVE_ORDER));

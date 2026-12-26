@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.basavarajpatil660"
-version = "1.2.0"
+version = "1.2.1"
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
