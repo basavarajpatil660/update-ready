@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 
 final class Classifier {
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+(?:\\.\\d+)?$");
+    private static final Pattern SAFE_URL_SEGMENT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]*$");
     static final String MODRINTH_PROJECT_URL = "https://modrinth.com/project/";
 
     record Result(List<String> ready, List<String> noBuild, List<String> unidentified) {}
@@ -100,25 +101,25 @@ final class Classifier {
         return new Result(ready, noBuild, unidentified);
     }
 
-    static String verdict(Result result) {
-        int total = result.ready().size() + result.noBuild().size() + result.unidentified().size();
-        return result.ready().size() + " of " + total + " ready";
-    }
-
-    static String progressBar(int ready, int total, int width) {
-        int filled = total <= 0 ? 0 : Math.min(width, Math.max(0, (int) Math.round((ready * (double) width) / total)));
-        return "█".repeat(filled) + "░".repeat(Math.max(0, width - filled));
-    }
-
     static String versionUrl(String projectSlugOrId, String versionId) {
-        if (projectSlugOrId == null || projectSlugOrId.isEmpty()) {
+        if (!isSafeUrlSegment(projectSlugOrId)) {
             return null;
         }
         String base = MODRINTH_PROJECT_URL + projectSlugOrId;
         if (versionId == null || versionId.isEmpty()) {
             return base;
         }
+        if (!isSafeUrlSegment(versionId)) {
+            return null;
+        }
         return base + "/version/" + versionId;
+    }
+
+    private static boolean isSafeUrlSegment(String segment) {
+        return segment != null
+                && !segment.isEmpty()
+                && !segment.contains("..")
+                && SAFE_URL_SEGMENT.matcher(segment).matches();
     }
 
     static String safeHttpUrl(String url) {
@@ -126,7 +127,52 @@ final class Classifier {
             return null;
         }
         String trimmed = url.trim();
-        return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) ? trimmed : null;
+        if (!trimmed.startsWith("https://")) {
+            return null;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c <= 0x20 || c == 0x7F) {
+                return null;
+            }
+        }
+        return trimmed;
+    }
+
+    static String sanitizeText(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\t') {
+                out.append(' ');
+            } else if (c >= 0x20 && c != 0x7F) {
+                out.append(c);
+            }
+        }
+        return out.toString().trim();
+    }
+
+    static String channelTag(String versionType) {
+        if (versionType == null) {
+            return null;
+        }
+        if ("beta".equalsIgnoreCase(versionType) || "alpha".equalsIgnoreCase(versionType)) {
+            return "[" + versionType.toLowerCase(java.util.Locale.ROOT) + "]";
+        }
+        return null;
+    }
+
+    static Boolean isKnownGameVersion(Set<String> versions, boolean fresh, String target) {
+        if (versions == null || versions.isEmpty()) {
+            return null;
+        }
+        if (versions.contains(target)) {
+            return Boolean.TRUE;
+        }
+        return fresh ? Boolean.FALSE : null;
     }
 
     static String formatDownloads(long count) {
@@ -175,7 +221,7 @@ final class Classifier {
         String[] rawLines = raw.split("\\r?\\n");
         boolean truncated = false;
         for (String rawLine : rawLines) {
-            String line = rawLine.trim();
+            String line = sanitizeText(rawLine);
             if (line.isEmpty()) {
                 continue;
             }
@@ -230,13 +276,9 @@ final class Classifier {
         return best;
     }
 
-    static boolean isVersionAtLeast(String version, String minimum) {
-        int[] vParts = parseVersionParts(version);
-        if (vParts == null) {
-            return false;
-        }
-        int[] minParts = parseVersionParts(minimum);
-        return minParts == null || compareParts(vParts, minParts) >= 0;
+    static String progressBar(int ready, int total, int width) {
+        int filled = total <= 0 ? 0 : Math.min(width, Math.max(0, (int) Math.round((ready * (double) width) / total)));
+        return "█".repeat(filled) + "░".repeat(Math.max(0, width - filled));
     }
 
     static String toAsciiSymbols(String text) {

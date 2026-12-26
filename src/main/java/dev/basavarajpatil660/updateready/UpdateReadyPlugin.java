@@ -72,7 +72,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private static final TextColor COLOR_LINK = TextColor.color(0x6CC8D6);
     private static final TextColor COLOR_ERROR = TextColor.color(0xE57373);
     private static final int BAR_WIDTH = 10;
-    private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit", "folia");
+    private static final List<String> LOADERS = List.of("paper", "purpur", "spigot", "bukkit");
+    private static final int PROJECT_BATCH_SIZE = 50;
     private static final Gson GSON = new Gson();
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
     private static final long GAME_VERSION_CACHE_MS = Duration.ofHours(6).toMillis();
@@ -84,7 +85,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
     private volatile GameVersionCache gameVersionCache;
     private volatile Path selfJar;
 
-    private record GameVersionCache(Set<String> versions, String latestRelease, long fetchedAt) {}
+    private record GameVersionCache(Set<String> versions, String latestRelease, long fetchedAt, boolean fresh) {}
     private record VersionCheck(boolean abort, Component message) {}
 
     @Override
@@ -118,7 +119,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             return fetchAndCacheGameVersions(userAgent);
         } catch (Exception e) {
             getLogger().warning("Failed to fetch Modrinth game versions: " + e.getMessage());
-            return cache;
+            return cache != null ? new GameVersionCache(cache.versions(), cache.latestRelease(), cache.fetchedAt(), false) : null;
         }
     }
 
@@ -143,18 +144,19 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             throw new IOException("Modrinth returned an empty game version list");
         }
         String latest = Classifier.newestGameVersion(releases);
-        GameVersionCache fresh = new GameVersionCache(Set.copyOf(releases), latest, System.currentTimeMillis());
+        GameVersionCache fresh = new GameVersionCache(Set.copyOf(releases), latest, System.currentTimeMillis(), true);
         gameVersionCache = fresh;
         return fresh;
     }
 
     private VersionCheck validateGameVersion(String version, String userAgent) {
         GameVersionCache cache = getOrFetchGameVersions(userAgent);
-        if (cache == null) {
+        Boolean known = cache == null ? null : Classifier.isKnownGameVersion(cache.versions(), cache.fresh(), version);
+        if (known == null) {
             return new VersionCheck(false, Component.text(
                     "! Could not verify MC " + version + " (Modrinth version list unavailable).", COLOR_WAITING));
         }
-        if (!cache.versions().contains(version)) {
+        if (!known) {
             return new VersionCheck(true, Component.text(
                     "Minecraft " + version + " doesn't exist. Latest release: " + cache.latestRelease(), COLOR_WAITING));
         }
@@ -217,7 +219,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         String prefix = rawPrefix.toLowerCase(Locale.ROOT);
         List<String> matches = new ArrayList<>();
         for (String name : getConfig().getStringList("ignored")) {
-            if (name.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+            if (name != null && name.toLowerCase(Locale.ROOT).startsWith(prefix)) {
                 matches.add(name);
             }
         }
@@ -395,16 +397,21 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         String ua = userAgent();
         Path dir = pluginsDir();
         sender.sendMessage(Component.text(startMessage, NamedTextColor.GRAY));
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            try {
-                sendMessages(sender, job.run(dir, ua));
-            } catch (Exception e) {
-                getLogger().warning("Update Ready check failed: " + e.getMessage());
-                sendMessages(sender, List.of(Component.text("! Network/check error: " + e.getMessage(), COLOR_ERROR)));
-            } finally {
-                running.set(false);
-            }
-        });
+        try {
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                try {
+                    sendMessages(sender, job.run(dir, ua));
+                } catch (Exception e) {
+                    getLogger().warning("Update Ready check failed: " + e.getMessage());
+                    sendMessages(sender, List.of(Component.text("! Network/check error: " + e.getMessage(), COLOR_ERROR)));
+                } finally {
+                    running.set(false);
+                }
+            });
+        } catch (RuntimeException e) {
+            running.set(false);
+            throw e;
+        }
     }
 
     private void sendHelp(CommandSender sender) {
@@ -475,7 +482,8 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         String lowerQuery = query.trim().toLowerCase(Locale.ROOT);
         String removed = null;
         for (int i = 0; i < ignored.size(); i++) {
-            if (ignored.get(i).trim().toLowerCase(Locale.ROOT).equals(lowerQuery)) {
+            String entry = ignored.get(i);
+            if (entry != null && entry.trim().toLowerCase(Locale.ROOT).equals(lowerQuery)) {
                 removed = ignored.remove(i);
                 break;
             }
@@ -485,7 +493,11 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 InstalledPlugin plugin = findInstalledPlugin(listInstalledPlugins(pluginsDir()), query);
                 if (plugin != null) {
                     for (int i = 0; i < ignored.size(); i++) {
-                        String entry = ignored.get(i).trim().toLowerCase(Locale.ROOT);
+                        String raw = ignored.get(i);
+                        if (raw == null) {
+                            continue;
+                        }
+                        String entry = raw.trim().toLowerCase(Locale.ROOT);
                         if (Classifier.matchesIgnore(Set.of(entry), plugin.jarName(), plugin.pluginName())) {
                             removed = ignored.remove(i);
                             break;
@@ -564,9 +576,9 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 .timeout(TIMEOUT).header("User-Agent", userAgent).GET().build(), membersUrl);
         List<String> authors = parseMemberNames(membersBody);
 
-        String title = getString(obj, "title");
+        String title = sanitizeOrNull(getString(obj, "title"));
         String slug = getString(obj, "slug");
-        String desc = getString(obj, "description");
+        String desc = sanitizeOrNull(getString(obj, "description"));
         List<ProjectVersion> versions = fetchProjectVersions(installed.projectId(), false, userAgent);
         Set<String> gameVersions = new LinkedHashSet<>();
         for (ProjectVersion v : versions) {
@@ -576,14 +588,14 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         lines.add(Component.text("Update Ready · " + (title != null ? title : plugin.pluginName()),
                 COLOR_LINK, TextDecoration.BOLD));
         if (desc != null && !desc.isBlank()) {
-            lines.add(Component.text("  " + desc.trim(), NamedTextColor.WHITE));
+            lines.add(Component.text("  " + desc, NamedTextColor.WHITE));
         }
         if (!authors.isEmpty()) {
             lines.add(Component.text("  Author: ", NamedTextColor.GRAY)
                     .append(Component.text(String.join(", ", authors), NamedTextColor.WHITE)));
         }
         lines.add(Component.text("  Installed: ", NamedTextColor.GRAY)
-                .append(Component.text(installed.versionNumber() != null ? installed.versionNumber() : plugin.version(),
+                .append(Component.text(installed.versionNumber() != null ? sanitizeOrNull(installed.versionNumber()) : plugin.version(),
                         NamedTextColor.WHITE)));
         lines.add(Component.text("  MC versions: ", NamedTextColor.GRAY)
                 .append(Component.text(Classifier.formatMcRange(List.copyOf(gameVersions)), NamedTextColor.WHITE)));
@@ -621,7 +633,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             return List.of(Component.text("? " + plugin.pluginName() + " not found on Modrinth.", COLOR_UNKNOWN));
         }
         ProjectInfo project = fetchProjects(Set.of(installed.projectId()), userAgent).get(installed.projectId());
-        String title = (project != null && project.title() != null) ? project.title() : plugin.pluginName();
+        String title = (project != null && project.title() != null) ? sanitizeOrNull(project.title()) : plugin.pluginName();
         String slugOrId = (project != null && project.slug() != null) ? project.slug() : installed.projectId();
 
         List<ProjectVersion> versions = fetchProjectVersions(installed.projectId(), true, userAgent);
@@ -632,9 +644,13 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         Classifier.ChangelogPreview preview = Classifier.formatChangelogLines(latest.changelog(), 8);
 
         List<Component> lines = new ArrayList<>();
-        lines.add(Component.text("Update Ready · " + title + " " + latest.versionNumber(),
-                COLOR_LINK, TextDecoration.BOLD)
-                .append(Component.text(" (latest)", NamedTextColor.GRAY)));
+        Component header = Component.text("Update Ready · " + title + " " + Classifier.sanitizeText(latest.versionNumber()),
+                COLOR_LINK, TextDecoration.BOLD);
+        String latestTag = Classifier.channelTag(latest.versionType());
+        if (latestTag != null) {
+            header = header.append(Component.text(" " + latestTag, COLOR_WAITING));
+        }
+        lines.add(header.append(Component.text(" (latest)", NamedTextColor.GRAY)));
         if (preview.lines().isEmpty()) {
             lines.add(Component.text("  No changelog text provided on Modrinth.", NamedTextColor.GRAY));
         } else {
@@ -672,11 +688,11 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         lines.add(Component.text("Update Ready · Search \"" + query + "\"", COLOR_LINK, TextDecoration.BOLD));
         for (int i = 0; i < hits.size(); i++) {
             JsonObject hit = hits.get(i).getAsJsonObject();
-            String title = getString(hit, "title");
+            String title = sanitizeOrNull(getString(hit, "title"));
             String slug = getString(hit, "slug");
             String projectId = getString(hit, "project_id");
-            String author = getString(hit, "author");
-            String desc = getString(hit, "description");
+            String author = sanitizeOrNull(getString(hit, "author"));
+            String desc = sanitizeOrNull(getString(hit, "description"));
             long downloads = hit.has("downloads") && !hit.get("downloads").isJsonNull()
                     ? hit.get("downloads").getAsLong() : 0L;
             String link = Classifier.versionUrl(slug != null ? slug : projectId, null);
@@ -708,7 +724,7 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         for (JsonElement el : members) {
             JsonObject obj = el.getAsJsonObject();
             JsonObject user = obj.has("user") && obj.get("user").isJsonObject() ? obj.getAsJsonObject("user") : null;
-            String name = user != null ? getString(user, "username") : null;
+            String name = user != null ? sanitizeOrNull(getString(user, "username")) : null;
             if (name == null || name.isBlank()) {
                 continue;
             }
@@ -891,8 +907,12 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             String scopeLabel = newestForCurrent != null ? " (for MC " + currentMc + ")" : " (latest overall)";
             String url = Classifier.versionUrl(slugOrId, newestShown.id());
             Component newestLine = Component.text("  Newest: ", NamedTextColor.GRAY)
-                    .append(Component.text(newestShown.versionNumber() + scopeLabel,
+                    .append(Component.text(Classifier.sanitizeText(newestShown.versionNumber()) + scopeLabel,
                             hasUpdate ? COLOR_WAITING : COLOR_READY));
+            String newestTag = Classifier.channelTag(newestShown.versionType());
+            if (newestTag != null) {
+                newestLine = newestLine.append(Component.text(" " + newestTag, COLOR_WAITING));
+            }
             if (hasUpdate) {
                 newestLine = newestLine.append(Component.text(" · update available", COLOR_WAITING));
             } else {
@@ -910,8 +930,12 @@ public final class UpdateReadyPlugin extends JavaPlugin {
             ProjectVersion match = newestMatchingVersion(versions, target);
             if (match != null) {
                 String url = Classifier.versionUrl(slugOrId, match.id());
-                Component supportLine = Component.text("  ✓ Supports MC " + target + ": " + match.versionNumber(),
+                Component supportLine = Component.text("  ✓ Supports MC " + target + ": " + Classifier.sanitizeText(match.versionNumber()),
                         COLOR_READY);
+                String matchTag = Classifier.channelTag(match.versionType());
+                if (matchTag != null) {
+                    supportLine = supportLine.append(Component.text(" " + matchTag, COLOR_WAITING));
+                }
                 if (url != null) {
                     supportLine = supportLine.append(Component.text(" "))
                             .append(openLink("[open]", url, "Open version page: " + url));
@@ -1185,21 +1209,25 @@ public final class UpdateReadyPlugin extends JavaPlugin {
 
     private Map<String, ProjectInfo> fetchProjects(Set<String> projectIds, String userAgent)
             throws IOException, InterruptedException {
-        String encodedIds = URLEncoder.encode(GSON.toJson(toJsonArray(projectIds)), StandardCharsets.UTF_8);
-        String url = MODRINTH_PROJECTS + encodedIds;
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                .timeout(TIMEOUT)
-                .header("User-Agent", userAgent)
-                .GET()
-                .build();
-        String responseBody = sendRequest(request, url);
-        JsonArray array = JsonParser.parseString(responseBody).getAsJsonArray();
         Map<String, ProjectInfo> result = new HashMap<>();
-        for (JsonElement element : array) {
-            JsonObject obj = element.getAsJsonObject();
-            String id = getString(obj, "id");
-            if (id != null) {
-                result.put(id, new ProjectInfo(getString(obj, "title"), getString(obj, "slug")));
+        List<String> allIds = new ArrayList<>(projectIds);
+        for (int start = 0; start < allIds.size(); start += PROJECT_BATCH_SIZE) {
+            List<String> batch = allIds.subList(start, Math.min(allIds.size(), start + PROJECT_BATCH_SIZE));
+            String encodedIds = URLEncoder.encode(GSON.toJson(toJsonArray(batch)), StandardCharsets.UTF_8);
+            String url = MODRINTH_PROJECTS + encodedIds;
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(TIMEOUT)
+                    .header("User-Agent", userAgent)
+                    .GET()
+                    .build();
+            String responseBody = sendRequest(request, url);
+            JsonArray array = JsonParser.parseString(responseBody).getAsJsonArray();
+            for (JsonElement element : array) {
+                JsonObject obj = element.getAsJsonObject();
+                String id = getString(obj, "id");
+                if (id != null) {
+                    result.put(id, new ProjectInfo(sanitizeOrNull(getString(obj, "title")), getString(obj, "slug")));
+                }
             }
         }
         return result;
@@ -1226,14 +1254,26 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         if (status < 200 || status >= 300) {
             throw new IOException("Modrinth returned HTTP " + status + " for " + url);
         }
-        long remaining = response.headers().firstValueAsLong("X-Ratelimit-Remaining").orElse(-1L);
+        long remaining = parseHeaderLong(response, "X-Ratelimit-Remaining", -1L);
         if (remaining == 0L) {
-            long resetSec = Math.min(5L, response.headers().firstValueAsLong("X-Ratelimit-Reset").orElse(1L));
+            long resetSec = Math.min(5L, parseHeaderLong(response, "X-Ratelimit-Reset", 1L));
             if (resetSec > 0L) {
                 Thread.sleep(resetSec * 1000L);
             }
         }
         return response.body();
+    }
+
+    private static long parseHeaderLong(HttpResponse<?> response, String name, long fallback) {
+        try {
+            return response.headers().firstValueAsLong(name).orElse(fallback);
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private static String sanitizeOrNull(String value) {
+        return value == null ? null : Classifier.sanitizeText(value);
     }
 
     private static String getString(JsonObject obj, String key) {
@@ -1330,12 +1370,13 @@ public final class UpdateReadyPlugin extends JavaPlugin {
                 : jar;
         Component line = Component.text("  " + symbol + " " + name, color);
         if (installed != null && installed.versionNumber() != null) {
-            line = line.append(Component.text(" " + installed.versionNumber(), NamedTextColor.GRAY));
+            line = line.append(Component.text(" " + Classifier.sanitizeText(installed.versionNumber()), NamedTextColor.GRAY));
         }
         if (target != null && target.versionNumber() != null) {
-            line = line.append(Component.text(" -> " + target.versionNumber(), color));
-            if ("beta".equalsIgnoreCase(target.versionType()) || "alpha".equalsIgnoreCase(target.versionType())) {
-                line = line.append(Component.text(" [" + target.versionType().toLowerCase() + "]", COLOR_WAITING));
+            line = line.append(Component.text(" -> " + Classifier.sanitizeText(target.versionNumber()), color));
+            String tag = Classifier.channelTag(target.versionType());
+            if (tag != null) {
+                line = line.append(Component.text(" " + tag, COLOR_WAITING));
             }
         } else if (newestMc != null) {
             line = line.append(Component.text(" (newest MC: " + newestMc + ")", NamedTextColor.GRAY));
@@ -1382,10 +1423,14 @@ public final class UpdateReadyPlugin extends JavaPlugin {
         if (!isEnabled()) {
             return;
         }
-        Bukkit.getScheduler().runTask(this, () -> {
-            for (Component line : lines) {
-                sender.sendMessage(forSender(sender, line));
-            }
-        });
+        try {
+            Bukkit.getScheduler().runTask(this, () -> {
+                for (Component line : lines) {
+                    sender.sendMessage(forSender(sender, line));
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // Plugin may disable concurrently during server shutdown.
+        }
     }
 }

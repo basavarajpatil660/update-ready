@@ -29,8 +29,6 @@ public final class ClassifierTest {
         assert result.ready().equals(List.of("copy.jar", "zebra.jar")) : result.ready();
         assert result.noBuild().equals(List.of("alpha.jar", "mid.jar")) : result.noBuild();
         assert result.unidentified().equals(List.of("local.jar")) : result.unidentified();
-        assert Classifier.verdict(result).equals("2 of 5 ready") : Classifier.verdict(result);
-        assert Classifier.verdict(new Classifier.Result(List.of(), List.of(), List.of())).equals("0 of 0 ready");
         assert Classifier.newestGameVersion(List.of("1.21.4", "26.3", "1.21.11", "26.2", "24w14a")).equals("26.3");
         assert Classifier.newestGameVersion(List.of("1.21.4", "1.21.11", "1.21.1")).equals("1.21.11");
         assert Classifier.newestGameVersion(List.of("24w14a", "1.21-pre1")) == null;
@@ -57,6 +55,12 @@ public final class ClassifierTest {
         assert Classifier.versionUrl("chunky", null)
                 .equals("https://modrinth.com/project/chunky");
         assert Classifier.versionUrl(null, "OHR5NWjD") == null;
+        assert Classifier.versionUrl("../evil", null) == null;
+        assert Classifier.versionUrl("chunky/evil", null) == null;
+        assert Classifier.versionUrl("chunky?x=1", null) == null;
+        assert Classifier.versionUrl("chunky", "a#b") == null;
+        assert Classifier.versionUrl("my_plugin.1", "v2-alpha_1")
+                .equals("https://modrinth.com/project/my_plugin.1/version/v2-alpha_1");
 
         assert Classifier.parseCheckArgs(new String[]{"Chunky"}).equals(new Classifier.CheckArgs("Chunky", null));
         assert Classifier.parseCheckArgs(new String[]{"My", "Plugin"}).equals(new Classifier.CheckArgs("My Plugin", null));
@@ -71,7 +75,20 @@ public final class ClassifierTest {
         assert Classifier.isNewerVersion("id1", null, "id2", null);
 
         assert Classifier.safeHttpUrl("https://example.com").equals("https://example.com");
+        assert Classifier.safeHttpUrl("http://example.com") == null;
+        assert Classifier.safeHttpUrl("https://example.com/a b") == null;
         assert Classifier.safeHttpUrl("javascript:alert(1)") == null;
+        assert Classifier.sanitizeText("Hello\n\u001bWorld\t!").equals("Hello World !");
+        assert Classifier.sanitizeText(null).equals("");
+        assert "[beta]".equals(Classifier.channelTag("BETA"));
+        assert "[alpha]".equals(Classifier.channelTag("alpha"));
+        assert Classifier.channelTag("release") == null;
+        assert Classifier.channelTag(null) == null;
+        assert Boolean.TRUE.equals(Classifier.isKnownGameVersion(Set.of("26.3", "26.4.1"), true, "26.3"));
+        assert Boolean.FALSE.equals(Classifier.isKnownGameVersion(Set.of("26.3", "26.4.1"), true, "29.1"));
+        assert Boolean.TRUE.equals(Classifier.isKnownGameVersion(Set.of("26.3", "26.4.1"), false, "26.3"));
+        assert Classifier.isKnownGameVersion(Set.of("26.3", "26.4.1"), false, "26.5") == null;
+        assert Classifier.isKnownGameVersion(Set.of(), true, "26.3") == null;
         assert Classifier.formatDownloads(950).equals("950");
         assert Classifier.formatDownloads(5126).equals("5.1K");
         assert Classifier.formatDownloads(3351968).equals("3.4M");
@@ -89,14 +106,6 @@ public final class ClassifierTest {
         assert Classifier.matchesIgnore(Set.of("chunky"), "Chunky-Paper-1.5.123.jar", "Chunky");
         assert Classifier.matchesIgnore(Set.of("chunky-paper-1.5.123"), "Chunky-Paper-1.5.123.jar", "Chunky");
         assert !Classifier.matchesIgnore(Set.of("luckperms"), "Chunky-Paper-1.5.123.jar", "Chunky");
-
-        assert Classifier.isVersionAtLeast("26.3", "26.3");
-        assert Classifier.isVersionAtLeast("26.4", "26.3");
-        assert Classifier.isVersionAtLeast("26.4.1", "26.3");
-        assert !Classifier.isVersionAtLeast("26.2", "26.3");
-        assert !Classifier.isVersionAtLeast("1.21.11", "26.3");
-        assert !Classifier.isVersionAtLeast("24w14a", "26.3");
-        assert Classifier.isVersionAtLeast("26.3", "unknown");
 
         assert Classifier.toAsciiSymbols("✓ • · █ ░ …").equals("+ * | # - ...");
     }
